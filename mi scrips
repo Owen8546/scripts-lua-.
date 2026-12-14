@@ -18,6 +18,37 @@ end
 local WALK, JUMP = 16, 50
 local GUI_NAME = "ScripsDeOrlin_Unificado_TodoEnUno"
 
+-- ==========================================
+-- FONDO PERSONALIZADO (MADARA 1920x1080)
+-- ==========================================
+local URL_FONDO = "https://img.goodfon.com/original/1920x1080/0/9e/uchiha-madara-god-of-war-2011.jpg"
+local ARCHIVO_FONDO = "madara_fondo_orlin.jpg"
+
+local function cargarFondoPersonalizado()
+	if not (game.HttpGet and writefile and getcustomasset) then
+		return ""
+	end
+	local ok, data = pcall(function()
+		return game:HttpGet(URL_FONDO)
+	end)
+	if ok and type(data) == "string" and #data > 0 then
+		local saved = pcall(function()
+			writefile(ARCHIVO_FONDO, data)
+		end)
+		if saved then
+			local okAsset, asset = pcall(function()
+				return getcustomasset(ARCHIVO_FONDO)
+			end)
+			if okAsset and type(asset) == "string" then
+				return asset
+			end
+		end
+	end
+	return ""
+end
+
+local FONDO_ASSET = cargarFondoPersonalizado()
+
 local function resolveParentGui()
 	local okHui, hui = pcall(function()
 		return gethui and gethui()
@@ -279,13 +310,39 @@ MainFrame.Name = "MainFrame"
 MainFrame.Size = UDim2.new(0, 500, 0, 355)
 MainFrame.Position = UDim2.new(0.5, -250, 0.5, -177)
 MainFrame.BackgroundColor3 = Color3.fromRGB(26, 27, 34)
+MainFrame.BackgroundTransparency = FONDO_ASSET ~= "" and 0.15 or 0
 MainFrame.BorderSizePixel = 0
+MainFrame.ClipsDescendants = true
 MainFrame.Active = true
 MainFrame.Parent = ScreenGui
 
 Instance.new("UICorner", MainFrame).CornerRadius = UDim.new(0, 10)
 local stroke = Instance.new("UIStroke", MainFrame)
-stroke.Color = Color3.fromRGB(70, 74, 92)
+stroke.Color = Color3.fromRGB(140, 110, 220)
+
+-- Imagen de fondo detrás de los controles
+local FondoImagen = Instance.new("ImageLabel")
+FondoImagen.Name = "FondoImagen"
+FondoImagen.Size = UDim2.new(1, 0, 1, 0)
+FondoImagen.Position = UDim2.new(0, 0, 0, 0)
+FondoImagen.BackgroundTransparency = 1
+FondoImagen.Image = FONDO_ASSET
+FondoImagen.ScaleType = Enum.ScaleType.Crop
+FondoImagen.ZIndex = 0
+FondoImagen.Parent = MainFrame
+Instance.new("UICorner", FondoImagen).CornerRadius = UDim.new(0, 10)
+
+-- Capa oscura semitransparente para mejorar el contraste de los textos
+local CapaOscura = Instance.new("Frame")
+CapaOscura.Name = "CapaOscura"
+CapaOscura.Size = UDim2.new(1, 0, 1, 0)
+CapaOscura.Position = UDim2.new(0, 0, 0, 0)
+CapaOscura.BackgroundColor3 = Color3.fromRGB(10, 11, 16)
+CapaOscura.BackgroundTransparency = 0.42 -- Ajusta entre 0.15 (más claro) y 0.65 (más oscuro)
+CapaOscura.BorderSizePixel = 0
+CapaOscura.ZIndex = 1
+CapaOscura.Parent = MainFrame
+Instance.new("UICorner", CapaOscura).CornerRadius = UDim.new(0, 10)
 
 local TitleLabel = Instance.new("TextLabel")
 TitleLabel.Size = UDim2.new(1, -70, 0, 34)
@@ -296,6 +353,7 @@ TitleLabel.TextColor3 = Color3.fromRGB(255, 215, 0)
 TitleLabel.Font = Enum.Font.GothamBold
 TitleLabel.TextSize = 14
 TitleLabel.TextXAlignment = Enum.TextXAlignment.Left
+TitleLabel.ZIndex = 2
 TitleLabel.Parent = MainFrame
 
 local HideBtn = Instance.new("TextButton")
@@ -306,6 +364,7 @@ HideBtn.Text = "-"
 HideBtn.TextColor3 = Color3.new(1, 1, 1)
 HideBtn.Font = Enum.Font.GothamBold
 HideBtn.TextSize = 16
+HideBtn.ZIndex = 2
 HideBtn.Parent = MainFrame
 Instance.new("UICorner", HideBtn).CornerRadius = UDim.new(0, 6)
 
@@ -317,6 +376,7 @@ CloseBtn.Text = "X"
 CloseBtn.TextColor3 = Color3.new(1, 1, 1)
 CloseBtn.Font = Enum.Font.GothamBold
 CloseBtn.TextSize = 14
+CloseBtn.ZIndex = 2
 CloseBtn.Parent = MainFrame
 Instance.new("UICorner", CloseBtn).CornerRadius = UDim.new(0, 6)
 
@@ -324,28 +384,34 @@ Instance.new("UICorner", CloseBtn).CornerRadius = UDim.new(0, 6)
 local TopDivider = Instance.new("Frame")
 TopDivider.Size = UDim2.new(1, -20, 0, 1)
 TopDivider.Position = UDim2.new(0, 10, 0, 36)
-TopDivider.BackgroundColor3 = Color3.fromRGB(60, 62, 76)
+TopDivider.BackgroundColor3 = Color3.fromRGB(120, 124, 145)
+TopDivider.BackgroundTransparency = 0.35
 TopDivider.BorderSizePixel = 0
+TopDivider.ZIndex = 2
 TopDivider.Parent = MainFrame
 
 local MidVertDivider = Instance.new("Frame")
 MidVertDivider.Size = UDim2.new(0, 1, 0, 165)
 MidVertDivider.Position = UDim2.new(0, 250, 0, 42)
-MidVertDivider.BackgroundColor3 = Color3.fromRGB(60, 62, 76)
+MidVertDivider.BackgroundColor3 = Color3.fromRGB(120, 124, 145)
+MidVertDivider.BackgroundTransparency = 0.35
 MidVertDivider.BorderSizePixel = 0
+MidVertDivider.ZIndex = 2
 MidVertDivider.Parent = MainFrame
 
 local NameBox = Instance.new("TextBox")
 NameBox.Size = UDim2.new(0, 230, 0, 34)
 NameBox.Position = UDim2.new(0, 12, 0, 44)
-NameBox.BackgroundColor3 = Color3.fromRGB(40, 42, 52)
+NameBox.BackgroundColor3 = Color3.fromRGB(35, 37, 48)
+NameBox.BackgroundTransparency = 0.15
 NameBox.TextColor3 = Color3.new(1, 1, 1)
 NameBox.PlaceholderText = "Escribe las primeras letras..."
-NameBox.PlaceholderColor3 = Color3.fromRGB(155, 160, 175)
+NameBox.PlaceholderColor3 = Color3.fromRGB(175, 180, 195)
 NameBox.Text = ""
 NameBox.Font = Enum.Font.Gotham
 NameBox.TextSize = 12
 NameBox.ClearTextOnFocus = false
+NameBox.ZIndex = 2
 NameBox.Parent = MainFrame
 Instance.new("UICorner", NameBox).CornerRadius = UDim.new(0, 6)
 
@@ -354,10 +420,11 @@ DetectedLabel.Size = UDim2.new(0, 230, 0, 36)
 DetectedLabel.Position = UDim2.new(0, 12, 0, 82)
 DetectedLabel.BackgroundTransparency = 1
 DetectedLabel.Text = "Objetivo: Ninguno"
-DetectedLabel.TextColor3 = Color3.fromRGB(185, 185, 195)
+DetectedLabel.TextColor3 = Color3.fromRGB(205, 205, 215)
 DetectedLabel.Font = Enum.Font.GothamSemibold
 DetectedLabel.TextSize = 12
 DetectedLabel.TextWrapped = true
+DetectedLabel.ZIndex = 2
 DetectedLabel.Parent = MainFrame
 
 local FlingBtn = Instance.new("TextButton")
@@ -368,6 +435,7 @@ FlingBtn.TextColor3 = Color3.new(1, 1, 1)
 FlingBtn.Text = "FLING: OFF"
 FlingBtn.Font = Enum.Font.GothamBold
 FlingBtn.TextSize = 13
+FlingBtn.ZIndex = 2
 FlingBtn.Parent = MainFrame
 Instance.new("UICorner", FlingBtn).CornerRadius = UDim.new(0, 6)
 
@@ -379,6 +447,7 @@ AnchorTitle.Text = "Ancla Pegada al Piso"
 AnchorTitle.TextColor3 = Color3.new(1, 1, 1)
 AnchorTitle.Font = Enum.Font.GothamBold
 AnchorTitle.TextSize = 13
+AnchorTitle.ZIndex = 2
 AnchorTitle.Parent = MainFrame
 
 local AnchorDesc = Instance.new("TextLabel")
@@ -386,11 +455,12 @@ AnchorDesc.Size = UDim2.new(0, 226, 0, 74)
 AnchorDesc.Position = UDim2.new(0, 260, 0, 70)
 AnchorDesc.BackgroundTransparency = 1
 AnchorDesc.Text = "• Pegada al suelo (sin elevarse)\n• Fantasma (CanCollide/CanTouch off)\n• WalkFling al caminar junto a otros\n• Física pesada + obito/sit"
-AnchorDesc.TextColor3 = Color3.fromRGB(175, 215, 190)
+AnchorDesc.TextColor3 = Color3.fromRGB(190, 230, 205)
 AnchorDesc.Font = Enum.Font.Gotham
 AnchorDesc.TextSize = 11
 AnchorDesc.TextXAlignment = Enum.TextXAlignment.Left
 AnchorDesc.TextYAlignment = Enum.TextYAlignment.Top
+AnchorDesc.ZIndex = 2
 AnchorDesc.Parent = MainFrame
 
 local AnchorBtn = Instance.new("TextButton")
@@ -401,6 +471,7 @@ AnchorBtn.TextColor3 = Color3.new(1, 1, 1)
 AnchorBtn.Text = "ANCLA PISO: OFF"
 AnchorBtn.Font = Enum.Font.GothamBold
 AnchorBtn.TextSize = 13
+AnchorBtn.ZIndex = 2
 AnchorBtn.Parent = MainFrame
 Instance.new("UICorner", AnchorBtn).CornerRadius = UDim.new(0, 6)
 
@@ -408,8 +479,10 @@ Instance.new("UICorner", AnchorBtn).CornerRadius = UDim.new(0, 6)
 local BottomDivider = Instance.new("Frame")
 BottomDivider.Size = UDim2.new(1, -20, 0, 2)
 BottomDivider.Position = UDim2.new(0, 10, 0, 212)
-BottomDivider.BackgroundColor3 = Color3.fromRGB(75, 78, 95)
+BottomDivider.BackgroundColor3 = Color3.fromRGB(130, 134, 155)
+BottomDivider.BackgroundTransparency = 0.35
 BottomDivider.BorderSizePixel = 0
+BottomDivider.ZIndex = 2
 BottomDivider.Parent = MainFrame
 
 local AntiTitle = Instance.new("TextLabel")
@@ -420,6 +493,7 @@ AntiTitle.Text = "scrips de orlin_MIAMI & 🎁 ANTI-REGALOS v4"
 AntiTitle.TextColor3 = Color3.fromRGB(255, 215, 0)
 AntiTitle.Font = Enum.Font.GothamBold
 AntiTitle.TextSize = 13
+AntiTitle.ZIndex = 2
 AntiTitle.Parent = MainFrame
 
 local statusLabel = Instance.new("TextLabel")
@@ -427,9 +501,10 @@ statusLabel.Size = UDim2.new(1, -24, 0, 20)
 statusLabel.Position = UDim2.new(0, 12, 0, 242)
 statusLabel.BackgroundTransparency = 1
 statusLabel.Text = "SIMPLE: OFF  |  PROTECCION v4: OFF"
-statusLabel.TextColor3 = Color3.fromRGB(255, 110, 110)
+statusLabel.TextColor3 = Color3.fromRGB(255, 125, 125)
 statusLabel.Font = Enum.Font.GothamBold
 statusLabel.TextSize = 12
+statusLabel.ZIndex = 2
 statusLabel.Parent = MainFrame
 
 local toggleSimpleBtn = Instance.new("TextButton")
@@ -440,6 +515,7 @@ toggleSimpleBtn.Text = "Anti-Regalo Simple: OFF"
 toggleSimpleBtn.TextColor3 = Color3.new(1, 1, 1)
 toggleSimpleBtn.Font = Enum.Font.GothamBold
 toggleSimpleBtn.TextSize = 12
+toggleSimpleBtn.ZIndex = 2
 toggleSimpleBtn.Parent = MainFrame
 Instance.new("UICorner", toggleSimpleBtn).CornerRadius = UDim.new(0, 6)
 
@@ -451,6 +527,7 @@ btnOnV4.Text = "v4: ACTIVAR"
 btnOnV4.TextColor3 = Color3.new(1, 1, 1)
 btnOnV4.Font = Enum.Font.GothamBold
 btnOnV4.TextSize = 12
+btnOnV4.ZIndex = 2
 btnOnV4.Parent = MainFrame
 Instance.new("UICorner", btnOnV4).CornerRadius = UDim.new(0, 6)
 
@@ -462,6 +539,7 @@ btnOffV4.Text = "v4: DESACTIVAR"
 btnOffV4.TextColor3 = Color3.new(1, 1, 1)
 btnOffV4.Font = Enum.Font.GothamBold
 btnOffV4.TextSize = 12
+btnOffV4.ZIndex = 2
 btnOffV4.Parent = MainFrame
 Instance.new("UICorner", btnOffV4).CornerRadius = UDim.new(0, 6)
 
