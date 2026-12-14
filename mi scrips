@@ -1,5 +1,5 @@
 --============================================================
--- SCRIPS DE ORLIN — Panel Unificado (Fling/Ancla + Anti-Regalos)
+-- SCRIPS DE ORLIN — Panel Unificado con Menú Lateral Izquierdo
 --============================================================
 local Players = game:GetService("Players")
 local RS = game:GetService("ReplicatedStorage")
@@ -8,46 +8,25 @@ local Workspace = game:GetService("Workspace")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 local CoreGui = game:GetService("CoreGui")
+local TweenService = game:GetService("TweenService")
 
 local LocalPlayer = Players.LocalPlayer
-while not LocalPlayer do
-	task.wait()
-	LocalPlayer = Players.LocalPlayer
+if not LocalPlayer then
+	local startWait = os.clock()
+	repeat
+		task.wait(0.05)
+		LocalPlayer = Players.LocalPlayer
+	until LocalPlayer or (os.clock() - startWait) > 15
+end
+if not LocalPlayer then
+	warn("[Orlin] No se encontró LocalPlayer.")
+	return
 end
 
-local WALK, JUMP = 16, 50
+local DEFAULT_WALK, DEFAULT_JUMP = 16, 50
 local GUI_NAME = "ScripsDeOrlin_Unificado_TodoEnUno"
-
--- ==========================================
--- FONDO PERSONALIZADO (MADARA 1920x1080)
--- ==========================================
 local URL_FONDO = "https://img.goodfon.com/original/1920x1080/0/9e/uchiha-madara-god-of-war-2011.jpg"
 local ARCHIVO_FONDO = "madara_fondo_orlin.jpg"
-
-local function cargarFondoPersonalizado()
-	if not (game.HttpGet and writefile and getcustomasset) then
-		return ""
-	end
-	local ok, data = pcall(function()
-		return game:HttpGet(URL_FONDO)
-	end)
-	if ok and type(data) == "string" and #data > 0 then
-		local saved = pcall(function()
-			writefile(ARCHIVO_FONDO, data)
-		end)
-		if saved then
-			local okAsset, asset = pcall(function()
-				return getcustomasset(ARCHIVO_FONDO)
-			end)
-			if okAsset and type(asset) == "string" then
-				return asset
-			end
-		end
-	end
-	return ""
-end
-
-local FONDO_ASSET = cargarFondoPersonalizado()
 
 local function resolveParentGui()
 	local okHui, hui = pcall(function()
@@ -56,6 +35,7 @@ local function resolveParentGui()
 	if okHui and typeof(hui) == "Instance" then
 		return hui
 	end
+
 	local okCore, core = pcall(function()
 		return CoreGui
 	end)
@@ -70,10 +50,21 @@ local function resolveParentGui()
 			return core
 		end
 	end
-	return LocalPlayer:WaitForChild("PlayerGui")
+
+	local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+	if not pg then
+		pcall(function()
+			pg = LocalPlayer:WaitForChild("PlayerGui", 10)
+		end)
+	end
+	return pg
 end
 
 local ParentGui = resolveParentGui()
+if not ParentGui then
+	warn("[Orlin] No se pudo resolver ParentGui.")
+	return
+end
 
 for _, container in ipairs({ParentGui, LocalPlayer:FindFirstChild("PlayerGui")}) do
 	if container and container:FindFirstChild(GUI_NAME) then
@@ -81,25 +72,78 @@ for _, container in ipairs({ParentGui, LocalPlayer:FindFirstChild("PlayerGui")})
 			container[GUI_NAME]:Destroy()
 		end)
 	end
+	if container and container:FindFirstChild("OrlinObitoIntro") then
+		pcall(function()
+			container.OrlinObitoIntro:Destroy()
+		end)
+	end
 end
 
 -- ==========================================
--- ESTADO: SCRIPT 1 (FLING MOTO/VACÍO + ANCLA PISO)
+-- ESTADO GENERAL
 -- ==========================================
 local TargetPlayer = nil
 local FlingActive = false
 local AnchorActive = false
 local SavedCFrame = nil
+local SafeProtCFrame = nil
 local NoclipConn = nil
 local FloorAnchorConn = nil
 local IsJumping = false
 
--- ==========================================
--- ESTADO: SCRIPT 2 (ANTI-REGALOS v4 + SIMPLE)
--- ==========================================
+-- Correr / Saltar (Avatar)
+local RunJumpActive = false
+local TargetRunSpeed = 36
+local TargetJumpPower = 85
+local RunJumpConn = nil
+
+-- Animaciones y Emotes del Usuario + Juego
+local AnimLoopActive = true
+local AnimFilterMode = "ALL"
+local AnimSearchQuery = ""
+local ActiveAnimEntry = nil
+local ActiveAnimTrack = nil
+local UserEmoteEntries = {}
+local UserEmotesFetched = false
+
+-- Vuelos (Fly / VFly)
+local FlyActive = false
+local VFlyActive = false
+local FlightSpeed = 65
+local FlyConn = nil
+local FlightBV = nil
+local FlightBG = nil
+
+-- Protección
+local NoclipActive = false
+local WalkFlingActive = false
+local AntiFlingActive = false
+local TouchActive = true
+local ObitoSitActive = false
+local AllProtActive = false
+local ProtConn = nil
+local cachedMyParts = {}
+local cachedMyHum = nil
+local cachedMyRoot = nil
+local lastTouchApplied = nil
+local lastAntiFlingCheck = 0
+
+-- Bring Parts
+local BringTargetPlayer = nil
+local BringActive = false
+local BringHoldActive = false
+local BringConn = nil
+local cachedUnanchoredParts = {}
+local lastPartScan = 0
+local lastRadiusClaim = 0
+local MAX_ORBIT_PARTS = 75
+local BRING_ORBIT_RADIUS = 7
+local orbitAngle = 0
+
+-- Anti-Regalos
 local KEYWORDS = {"regalo", "gift", "obsequio", "presente", "te da", "elige", "confirmar", "cancelar"}
 local function esRegalo(s)
-	s = (s or ""):lower()
+	s = tostring(s or ""):lower()
 	for _, k in ipairs(KEYWORDS) do
 		if s:find(k, 1, true) then
 			return true
@@ -114,31 +158,84 @@ local v4Watchers = {}
 local remotesInterceptados = {}
 local simpleActivo = false
 
+-- ==========================================
+-- CACHÉ DE PERSONAJE LOCAL
+-- ==========================================
+local function refreshMyCharCache(char)
+	cachedMyParts = {}
+	cachedMyHum = nil
+	cachedMyRoot = nil
+	if not char then return end
+	cachedMyHum = char:FindFirstChildOfClass("Humanoid")
+	cachedMyRoot = char:FindFirstChild("HumanoidRootPart")
+	for _, d in ipairs(char:GetDescendants()) do
+		if d:IsA("BasePart") then
+			table.insert(cachedMyParts, d)
+		end
+	end
+	if cachedMyRoot then
+		SafeProtCFrame = cachedMyRoot.CFrame
+	end
+end
+
+if LocalPlayer.Character then
+	refreshMyCharCache(LocalPlayer.Character)
+end
+
+-- ==========================================
+-- BÚSQUEDA DE JUGADORES
+-- ==========================================
+local function FindPlayer(partialName)
+	if not partialName or partialName == "" then return nil end
+	local search = string.lower(partialName)
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= LocalPlayer then
+			local uName = string.lower(plr.Name)
+			local dName = string.lower(plr.DisplayName)
+			if string.sub(uName, 1, #search) == search or string.sub(dName, 1, #search) == search then
+				return plr
+			end
+		end
+	end
+	return nil
+end
+
+-- ==========================================
+-- LÓGICA ANTI-REGALOS (v4 + SIMPLE)
+-- ==========================================
 local function interceptarRemotes()
 	for _, cont in ipairs({RS, RF}) do
-		for _, d in ipairs(cont:GetDescendants()) do
-			if d:IsA("RemoteEvent") and esRegalo(d.Name) then
-				pcall(function() d.OnClientEvent:Disconnect() end)
-				local conn = d.OnClientEvent:Connect(function(...)
-					if not v4Activo then return end
-					local parent = d.Parent
-					if parent then
-						for _, child in ipairs(parent:GetChildren()) do
-							if child:IsA("RemoteFunction") and esRegalo(child.Name) then
-								child.OnClientInvoke = function(...)
-									return "cancelado"
+		if cont then
+			for _, d in ipairs(cont:GetDescendants()) do
+				if d:IsA("RemoteEvent") and esRegalo(d.Name) then
+					pcall(function() d.OnClientEvent:Disconnect() end)
+					local okConn, conn = pcall(function()
+						return d.OnClientEvent:Connect(function(...)
+							if not v4Activo then return end
+							local parent = d.Parent
+							if parent then
+								for _, child in ipairs(parent:GetChildren()) do
+									if child:IsA("RemoteFunction") and esRegalo(child.Name) then
+										child.OnClientInvoke = function(...)
+											return "cancelado"
+										end
+									end
 								end
 							end
-						end
+						end)
+					end)
+					if okConn and conn then
+						table.insert(remotesInterceptados, {remote = d, conn = conn})
 					end
-				end)
-				table.insert(remotesInterceptados, {remote = d, conn = conn})
-			elseif d:IsA("RemoteFunction") and esRegalo(d.Name) then
-				d.OnClientInvoke = function(...)
-					if not v4Activo then return nil end
-					return "cancelado"
+				elseif d:IsA("RemoteFunction") and esRegalo(d.Name) then
+					pcall(function()
+						d.OnClientInvoke = function(...)
+							if not v4Activo then return nil end
+							return "cancelado"
+						end
+					end)
+					table.insert(remotesInterceptados, {remote = d})
 				end
-				table.insert(remotesInterceptados, {remote = d})
 			end
 		end
 	end
@@ -147,19 +244,24 @@ end
 local function deshelar()
 	local char = LocalPlayer.Character
 	if not char then return end
-	local hum = char:FindFirstChildOfClass("Humanoid")
-	local hrp = char:FindFirstChild("HumanoidRootPart")
+	local hum = cachedMyHum or char:FindFirstChildOfClass("Humanoid")
+	local hrp = cachedMyRoot or char:FindFirstChild("HumanoidRootPart")
 	if hum then
-		if hum.WalkSpeed < 1 then hum.WalkSpeed = WALK end
-		if hum.JumpPower < 1 then hum.JumpPower = JUMP end
-		hum.PlatformStand = false
+		local minWalk = RunJumpActive and TargetRunSpeed or DEFAULT_WALK
+		local minJump = RunJumpActive and TargetJumpPower or DEFAULT_JUMP
+		if hum.WalkSpeed < 1 then hum.WalkSpeed = minWalk end
+		if hum.JumpPower < 1 then hum.JumpPower = minJump end
+		if not VFlyActive then
+			hum.PlatformStand = false
+		end
 	end
 	if hrp then
 		if hrp.Anchored then hrp.Anchored = false end
 		for _, c in ipairs(hrp:GetChildren()) do
-			if c:IsA("Weld") or c:IsA("WeldConstraint") or c:IsA("BodyPosition")
-				or c:IsA("BodyVelocity") or c:IsA("AlignPosition") or c:IsA("LinearVelocity") then
-				c:Destroy()
+			if (c:IsA("Weld") or c:IsA("WeldConstraint") or c:IsA("BodyPosition")
+				or c:IsA("BodyVelocity") or c:IsA("AlignPosition") or c:IsA("LinearVelocity"))
+				and c ~= FlightBV then
+				pcall(function() c:Destroy() end)
 			end
 		end
 	end
@@ -168,14 +270,14 @@ end
 local function limpiarRegalos()
 	for _, d in ipairs(Workspace:GetDescendants()) do
 		if (d:IsA("BasePart") or d:IsA("Model")) and esRegalo(d.Name) then
-			d:Destroy()
+			pcall(function() d:Destroy() end)
 		end
 	end
 	local char = LocalPlayer.Character
 	if char then
 		for _, d in ipairs(char:GetDescendants()) do
 			if esRegalo(d.Name) then
-				d:Destroy()
+				pcall(function() d:Destroy() end)
 			end
 		end
 	end
@@ -186,7 +288,7 @@ local function matarNotif(d)
 	if esRegalo(d.Text or d.Name) then
 		local f = d:FindFirstAncestorOfClass("Frame") or d.Parent
 		if f and f:IsA("Frame") then
-			f:Destroy()
+			pcall(function() f:Destroy() end)
 		end
 	end
 end
@@ -210,7 +312,7 @@ local function vigilar()
 	if char then
 		table.insert(v4Watchers, char.DescendantAdded:Connect(function(d)
 			if v4Activo and esRegalo(d.Name) then
-				d:Destroy()
+				pcall(function() d:Destroy() end)
 			end
 		end))
 	end
@@ -232,11 +334,13 @@ local function desactivarAntiRegaloV4()
 	if not v4Activo then return end
 	v4Activo = false
 	if v4Hb then v4Hb:Disconnect() v4Hb = nil end
-	for _, c in ipairs(v4Watchers) do c:Disconnect() end
+	for _, c in ipairs(v4Watchers) do pcall(function() c:Disconnect() end) end
 	v4Watchers = {}
 	for _, r in ipairs(remotesInterceptados) do
-		if r.conn then r.conn:Disconnect() end
-		if r.remote:IsA("RemoteFunction") then r.remote.OnClientInvoke = nil end
+		if r.conn then pcall(function() r.conn:Disconnect() end) end
+		if r.remote and r.remote:IsA("RemoteFunction") then
+			pcall(function() r.remote.OnClientInvoke = nil end)
+		end
 	end
 	remotesInterceptados = {}
 end
@@ -246,58 +350,30 @@ local function destruirRegalosSimple()
 	local char = LocalPlayer.Character
 	if not char then return end
 	for _, v in ipairs(char:GetChildren()) do
-		if v:IsA("Tool") then v:Destroy() end
+		if v:IsA("Tool") then pcall(function() v:Destroy() end) end
 	end
 	local head = char:FindFirstChild("Head")
 	if head then
 		for _, v in ipairs(head:GetChildren()) do
-			if v:IsA("ParticleEmitter") or v:IsA("Sparkles") then v:Destroy() end
+			if v:IsA("ParticleEmitter") or v:IsA("Sparkles") then pcall(function() v:Destroy() end) end
 		end
 	end
 	local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
 	if backpack then
 		for _, v in ipairs(backpack:GetChildren()) do
-			if v:IsA("Tool") then v:Destroy() end
+			if v:IsA("Tool") then pcall(function() v:Destroy() end) end
 		end
 	end
-	local hum = char:FindFirstChildOfClass("Humanoid")
-	if hum then
-		if hum.WalkSpeed < 16 then hum.WalkSpeed = 16 end
-		if hum.JumpPower < 50 then hum.JumpPower = 50 end
-		if hum.PlatformStand then hum.PlatformStand = false end
+	local hum = cachedMyHum or char:FindFirstChildOfClass("Humanoid")
+	if hum and not RunJumpActive then
+		if hum.WalkSpeed < DEFAULT_WALK then hum.WalkSpeed = DEFAULT_WALK end
+		if hum.JumpPower < DEFAULT_JUMP then hum.JumpPower = DEFAULT_JUMP end
+		if hum.PlatformStand and not VFlyActive then hum.PlatformStand = false end
 	end
 end
-
-local function vigilarMochila()
-	local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
-	if backpack then
-		backpack.ChildAdded:Connect(function(child)
-			if simpleActivo and child:IsA("Tool") then
-				task.wait(0.01)
-				child:Destroy()
-			end
-		end)
-	end
-end
-
-vigilarMochila()
-LocalPlayer.CharacterAdded:Connect(function(char)
-	char.ChildAdded:Connect(function(child)
-		if simpleActivo and child:IsA("Tool") then
-			task.wait(0.01)
-			child:Destroy()
-		end
-	end)
-	task.wait(1)
-	vigilarMochila()
-end)
-
-RunService.Heartbeat:Connect(function()
-	destruirRegalosSimple()
-end)
 
 -- ==========================================
--- INTERFAZ EN UN SOLO CUADRO
+-- INTERFAZ PRINCIPAL + MENÚ LATERAL IZQUIERDO + LOGO MINIMIZADO
 -- ==========================================
 local ScreenGui = Instance.new("ScreenGui")
 ScreenGui.Name = GUI_NAME
@@ -307,48 +383,47 @@ pcall(function() ScreenGui.DisplayOrder = 999 end)
 
 local MainFrame = Instance.new("Frame")
 MainFrame.Name = "MainFrame"
-MainFrame.Size = UDim2.new(0, 500, 0, 355)
-MainFrame.Position = UDim2.new(0.5, -250, 0.5, -177)
+MainFrame.Size = UDim2.new(0, 585, 0, 385)
+MainFrame.Position = UDim2.new(0.5, -292, 0.5, -192)
 MainFrame.BackgroundColor3 = Color3.fromRGB(26, 27, 34)
-MainFrame.BackgroundTransparency = FONDO_ASSET ~= "" and 0.15 or 0
+MainFrame.BackgroundTransparency = 0
 MainFrame.BorderSizePixel = 0
 MainFrame.ClipsDescendants = true
 MainFrame.Active = true
+MainFrame.Visible = false
 MainFrame.Parent = ScreenGui
 
 Instance.new("UICorner", MainFrame).CornerRadius = UDim.new(0, 10)
 local stroke = Instance.new("UIStroke", MainFrame)
 stroke.Color = Color3.fromRGB(140, 110, 220)
 
--- Imagen de fondo detrás de los controles
 local FondoImagen = Instance.new("ImageLabel")
 FondoImagen.Name = "FondoImagen"
 FondoImagen.Size = UDim2.new(1, 0, 1, 0)
 FondoImagen.Position = UDim2.new(0, 0, 0, 0)
 FondoImagen.BackgroundTransparency = 1
-FondoImagen.Image = FONDO_ASSET
+FondoImagen.Image = ""
 FondoImagen.ScaleType = Enum.ScaleType.Crop
 FondoImagen.ZIndex = 0
 FondoImagen.Parent = MainFrame
 Instance.new("UICorner", FondoImagen).CornerRadius = UDim.new(0, 10)
 
--- Capa oscura semitransparente para mejorar el contraste de los textos
 local CapaOscura = Instance.new("Frame")
 CapaOscura.Name = "CapaOscura"
 CapaOscura.Size = UDim2.new(1, 0, 1, 0)
 CapaOscura.Position = UDim2.new(0, 0, 0, 0)
 CapaOscura.BackgroundColor3 = Color3.fromRGB(10, 11, 16)
-CapaOscura.BackgroundTransparency = 0.42 -- Ajusta entre 0.15 (más claro) y 0.65 (más oscuro)
+CapaOscura.BackgroundTransparency = 0.42
 CapaOscura.BorderSizePixel = 0
 CapaOscura.ZIndex = 1
 CapaOscura.Parent = MainFrame
 Instance.new("UICorner", CapaOscura).CornerRadius = UDim.new(0, 10)
 
 local TitleLabel = Instance.new("TextLabel")
-TitleLabel.Size = UDim2.new(1, -70, 0, 34)
+TitleLabel.Size = UDim2.new(1, -135, 0, 34)
 TitleLabel.Position = UDim2.new(0, 12, 0, 0)
 TitleLabel.BackgroundTransparency = 1
-TitleLabel.Text = "Scrips de Orlin — Fling / Ancla & Anti-Regalos"
+TitleLabel.Text = "Scrips de Orlin — Menú Izquierdo"
 TitleLabel.TextColor3 = Color3.fromRGB(255, 215, 0)
 TitleLabel.Font = Enum.Font.GothamBold
 TitleLabel.TextSize = 14
@@ -356,7 +431,21 @@ TitleLabel.TextXAlignment = Enum.TextXAlignment.Left
 TitleLabel.ZIndex = 2
 TitleLabel.Parent = MainFrame
 
+local MiniBtn = Instance.new("TextButton")
+MiniBtn.Name = "MiniBtn"
+MiniBtn.Size = UDim2.new(0, 62, 0, 26)
+MiniBtn.Position = UDim2.new(1, -128, 0, 4)
+MiniBtn.BackgroundColor3 = Color3.fromRGB(95, 70, 185)
+MiniBtn.Text = "Mini"
+MiniBtn.TextColor3 = Color3.new(1, 1, 1)
+MiniBtn.Font = Enum.Font.GothamBold
+MiniBtn.TextSize = 11
+MiniBtn.ZIndex = 2
+MiniBtn.Parent = MainFrame
+Instance.new("UICorner", MiniBtn).CornerRadius = UDim.new(0, 6)
+
 local HideBtn = Instance.new("TextButton")
+HideBtn.Name = "HideBtn"
 HideBtn.Size = UDim2.new(0, 28, 0, 26)
 HideBtn.Position = UDim2.new(1, -64, 0, 4)
 HideBtn.BackgroundColor3 = Color3.fromRGB(70, 72, 86)
@@ -369,6 +458,7 @@ HideBtn.Parent = MainFrame
 Instance.new("UICorner", HideBtn).CornerRadius = UDim.new(0, 6)
 
 local CloseBtn = Instance.new("TextButton")
+CloseBtn.Name = "CloseBtn"
 CloseBtn.Size = UDim2.new(0, 28, 0, 26)
 CloseBtn.Position = UDim2.new(1, -32, 0, 4)
 CloseBtn.BackgroundColor3 = Color3.fromRGB(190, 50, 50)
@@ -380,7 +470,44 @@ CloseBtn.ZIndex = 2
 CloseBtn.Parent = MainFrame
 Instance.new("UICorner", CloseBtn).CornerRadius = UDim.new(0, 6)
 
--- Mitad superior: Fling (izq) + Ancla Piso (der)
+local MiniLogoBtn = Instance.new("ImageButton")
+MiniLogoBtn.Name = "MiniLogoBtn"
+MiniLogoBtn.Size = UDim2.new(0, 56, 0, 56)
+MiniLogoBtn.Position = UDim2.new(0, 16, 0.5, -28)
+MiniLogoBtn.BackgroundColor3 = Color3.fromRGB(22, 24, 34)
+MiniLogoBtn.BackgroundTransparency = 0
+MiniLogoBtn.Image = ""
+MiniLogoBtn.ScaleType = Enum.ScaleType.Crop
+MiniLogoBtn.BorderSizePixel = 0
+MiniLogoBtn.Visible = false
+MiniLogoBtn.Active = true
+MiniLogoBtn.ZIndex = 20
+MiniLogoBtn.Parent = ScreenGui
+Instance.new("UICorner", MiniLogoBtn).CornerRadius = UDim.new(0, 14)
+
+local miniStroke = Instance.new("UIStroke", MiniLogoBtn)
+miniStroke.Color = Color3.fromRGB(255, 215, 0)
+miniStroke.Thickness = 2
+
+local MiniLogoOverlay = Instance.new("Frame")
+MiniLogoOverlay.Size = UDim2.new(1, 0, 1, 0)
+MiniLogoOverlay.BackgroundColor3 = Color3.fromRGB(10, 11, 16)
+MiniLogoOverlay.BackgroundTransparency = 0.45
+MiniLogoOverlay.BorderSizePixel = 0
+MiniLogoOverlay.ZIndex = 21
+MiniLogoOverlay.Parent = MiniLogoBtn
+Instance.new("UICorner", MiniLogoOverlay).CornerRadius = UDim.new(0, 14)
+
+local MiniLogoText = Instance.new("TextLabel")
+MiniLogoText.Size = UDim2.new(1, 0, 1, 0)
+MiniLogoText.BackgroundTransparency = 1
+MiniLogoText.Text = "ORLIN"
+MiniLogoText.TextColor3 = Color3.fromRGB(255, 215, 0)
+MiniLogoText.Font = Enum.Font.GothamBlack
+MiniLogoText.TextSize = 11
+MiniLogoText.ZIndex = 22
+MiniLogoText.Parent = MiniLogoBtn
+
 local TopDivider = Instance.new("Frame")
 TopDivider.Size = UDim2.new(1, -20, 0, 1)
 TopDivider.Position = UDim2.new(0, 10, 0, 36)
@@ -390,162 +517,797 @@ TopDivider.BorderSizePixel = 0
 TopDivider.ZIndex = 2
 TopDivider.Parent = MainFrame
 
-local MidVertDivider = Instance.new("Frame")
-MidVertDivider.Size = UDim2.new(0, 1, 0, 165)
-MidVertDivider.Position = UDim2.new(0, 250, 0, 42)
-MidVertDivider.BackgroundColor3 = Color3.fromRGB(120, 124, 145)
-MidVertDivider.BackgroundTransparency = 0.35
-MidVertDivider.BorderSizePixel = 0
-MidVertDivider.ZIndex = 2
-MidVertDivider.Parent = MainFrame
+local LeftMenu = Instance.new("ScrollingFrame")
+LeftMenu.Name = "LeftMenu"
+LeftMenu.Size = UDim2.new(0, 134, 1, -48)
+LeftMenu.Position = UDim2.new(0, 8, 0, 42)
+LeftMenu.BackgroundColor3 = Color3.fromRGB(22, 24, 32)
+LeftMenu.BackgroundTransparency = 0.25
+LeftMenu.BorderSizePixel = 0
+LeftMenu.ScrollBarThickness = 4
+LeftMenu.CanvasSize = UDim2.new(0, 0, 0, 0)
+LeftMenu.ZIndex = 2
+LeftMenu.Parent = MainFrame
+Instance.new("UICorner", LeftMenu).CornerRadius = UDim.new(0, 8)
 
-local NameBox = Instance.new("TextBox")
-NameBox.Size = UDim2.new(0, 230, 0, 34)
-NameBox.Position = UDim2.new(0, 12, 0, 44)
-NameBox.BackgroundColor3 = Color3.fromRGB(35, 37, 48)
-NameBox.BackgroundTransparency = 0.15
-NameBox.TextColor3 = Color3.new(1, 1, 1)
-NameBox.PlaceholderText = "Escribe las primeras letras..."
-NameBox.PlaceholderColor3 = Color3.fromRGB(175, 180, 195)
-NameBox.Text = ""
-NameBox.Font = Enum.Font.Gotham
-NameBox.TextSize = 12
-NameBox.ClearTextOnFocus = false
-NameBox.ZIndex = 2
-NameBox.Parent = MainFrame
-Instance.new("UICorner", NameBox).CornerRadius = UDim.new(0, 6)
+local LeftMenuDivider = Instance.new("Frame")
+LeftMenuDivider.Size = UDim2.new(0, 1, 1, -48)
+LeftMenuDivider.Position = UDim2.new(0, 148, 0, 42)
+LeftMenuDivider.BackgroundColor3 = Color3.fromRGB(120, 124, 145)
+LeftMenuDivider.BackgroundTransparency = 0.35
+LeftMenuDivider.BorderSizePixel = 0
+LeftMenuDivider.ZIndex = 2
+LeftMenuDivider.Parent = MainFrame
 
-local DetectedLabel = Instance.new("TextLabel")
-DetectedLabel.Size = UDim2.new(0, 230, 0, 36)
-DetectedLabel.Position = UDim2.new(0, 12, 0, 82)
-DetectedLabel.BackgroundTransparency = 1
-DetectedLabel.Text = "Objetivo: Ninguno"
-DetectedLabel.TextColor3 = Color3.fromRGB(205, 205, 215)
-DetectedLabel.Font = Enum.Font.GothamSemibold
-DetectedLabel.TextSize = 12
-DetectedLabel.TextWrapped = true
-DetectedLabel.ZIndex = 2
-DetectedLabel.Parent = MainFrame
+local ContentArea = Instance.new("Frame")
+ContentArea.Name = "ContentArea"
+ContentArea.Size = UDim2.new(1, -162, 1, -46)
+ContentArea.Position = UDim2.new(0, 154, 0, 42)
+ContentArea.BackgroundTransparency = 1
+ContentArea.ZIndex = 2
+ContentArea.Parent = MainFrame
 
-local FlingBtn = Instance.new("TextButton")
-FlingBtn.Size = UDim2.new(0, 230, 0, 40)
-FlingBtn.Position = UDim2.new(0, 12, 0, 156)
-FlingBtn.BackgroundColor3 = Color3.fromRGB(0, 140, 255)
-FlingBtn.TextColor3 = Color3.new(1, 1, 1)
-FlingBtn.Text = "FLING: OFF"
-FlingBtn.Font = Enum.Font.GothamBold
-FlingBtn.TextSize = 13
-FlingBtn.ZIndex = 2
-FlingBtn.Parent = MainFrame
-Instance.new("UICorner", FlingBtn).CornerRadius = UDim.new(0, 6)
+local menuLayout = Instance.new("UIListLayout", LeftMenu)
+menuLayout.Padding = UDim.new(0, 6)
+menuLayout.SortOrder = Enum.SortOrder.LayoutOrder
+
+local menuPad = Instance.new("UIPadding", LeftMenu)
+menuPad.PaddingTop = UDim.new(0, 6)
+menuPad.PaddingBottom = UDim.new(0, 6)
+menuPad.PaddingLeft = UDim.new(0, 6)
+menuPad.PaddingRight = UDim.new(0, 6)
+
+menuLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+	LeftMenu.CanvasSize = UDim2.new(0, 0, 0, menuLayout.AbsoluteContentSize.Y + 14)
+end)
+
+local Pages = {}
+local TabButtons = {}
+
+local function createPage(name)
+	local page = Instance.new("Frame")
+	page.Name = name .. "Page"
+	page.Size = UDim2.new(1, 0, 1, 0)
+	page.BackgroundTransparency = 1
+	page.Visible = false
+	page.ZIndex = 2
+	page.Parent = ContentArea
+	Pages[name] = page
+	return page
+end
+
+local function selectTab(name)
+	for pName, page in pairs(Pages) do
+		page.Visible = (pName == name)
+	end
+	for tName, btn in pairs(TabButtons) do
+		if tName == name then
+			btn.BackgroundColor3 = Color3.fromRGB(120, 85, 215)
+			btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+		else
+			btn.BackgroundColor3 = Color3.fromRGB(38, 40, 52)
+			btn.TextColor3 = Color3.fromRGB(205, 210, 225)
+		end
+	end
+end
+
+local tabsOrder = {
+	{key = "Ancla", text = "Ancla"},
+	{key = "CorrerSaltar", text = "Correr / Saltar"},
+	{key = "Animaciones", text = "Mis Emotes / Anims"},
+	{key = "Fling", text = "Fling"},
+	{key = "Vuelos", text = "Vuelos"},
+	{key = "Proteccion", text = "Protección"},
+	{key = "BringParts", text = "Bring Parts"},
+	{key = "AntiRegalos", text = "Anti-Regalos"},
+}
+
+for idx, info in ipairs(tabsOrder) do
+	local btn = Instance.new("TextButton")
+	btn.Size = UDim2.new(1, 0, 0, 36)
+	btn.LayoutOrder = idx
+	btn.BackgroundColor3 = Color3.fromRGB(38, 40, 52)
+	btn.TextColor3 = Color3.fromRGB(205, 210, 225)
+	btn.Text = info.text
+	btn.Font = Enum.Font.GothamBold
+	btn.TextSize = 11
+	btn.ZIndex = 3
+	btn.Parent = LeftMenu
+	Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
+	TabButtons[info.key] = btn
+	btn.MouseButton1Click:Connect(function()
+		selectTab(info.key)
+	end)
+end
+
+-- ==========================================
+-- PESTAÑA 1: ANCLA (INCLUYE anti-sit / obito)
+-- ==========================================
+local pageAncla = createPage("Ancla")
 
 local AnchorTitle = Instance.new("TextLabel")
-AnchorTitle.Size = UDim2.new(0, 226, 0, 24)
-AnchorTitle.Position = UDim2.new(0, 260, 0, 44)
+AnchorTitle.Size = UDim2.new(1, -10, 0, 28)
+AnchorTitle.Position = UDim2.new(0, 4, 0, 4)
 AnchorTitle.BackgroundTransparency = 1
 AnchorTitle.Text = "Ancla Pegada al Piso"
-AnchorTitle.TextColor3 = Color3.new(1, 1, 1)
+AnchorTitle.TextColor3 = Color3.fromRGB(255, 215, 0)
 AnchorTitle.Font = Enum.Font.GothamBold
-AnchorTitle.TextSize = 13
+AnchorTitle.TextSize = 15
+AnchorTitle.TextXAlignment = Enum.TextXAlignment.Left
 AnchorTitle.ZIndex = 2
-AnchorTitle.Parent = MainFrame
+AnchorTitle.Parent = pageAncla
 
 local AnchorDesc = Instance.new("TextLabel")
-AnchorDesc.Size = UDim2.new(0, 226, 0, 74)
-AnchorDesc.Position = UDim2.new(0, 260, 0, 70)
+AnchorDesc.Size = UDim2.new(1, -10, 0, 96)
+AnchorDesc.Position = UDim2.new(0, 4, 0, 36)
 AnchorDesc.BackgroundTransparency = 1
-AnchorDesc.Text = "• Pegada al suelo (sin elevarse)\n• Fantasma (CanCollide/CanTouch off)\n• WalkFling al caminar junto a otros\n• Física pesada + obito/sit"
-AnchorDesc.TextColor3 = Color3.fromRGB(190, 230, 205)
+AnchorDesc.Text = "• Pegada al suelo estable (sin girar)\n• Fantasma (CanCollide/CanTouch off)\n• obito/sit = Anti-Sit (camina normal sin sentarse ni caer)"
+AnchorDesc.TextColor3 = Color3.fromRGB(200, 235, 215)
 AnchorDesc.Font = Enum.Font.Gotham
-AnchorDesc.TextSize = 11
+AnchorDesc.TextSize = 12
 AnchorDesc.TextXAlignment = Enum.TextXAlignment.Left
 AnchorDesc.TextYAlignment = Enum.TextYAlignment.Top
 AnchorDesc.ZIndex = 2
-AnchorDesc.Parent = MainFrame
+AnchorDesc.Parent = pageAncla
 
 local AnchorBtn = Instance.new("TextButton")
-AnchorBtn.Size = UDim2.new(0, 226, 0, 40)
-AnchorBtn.Position = UDim2.new(0, 260, 0, 156)
+AnchorBtn.Size = UDim2.new(1, -10, 0, 44)
+AnchorBtn.Position = UDim2.new(0, 4, 0, 142)
 AnchorBtn.BackgroundColor3 = Color3.fromRGB(200, 50, 50)
 AnchorBtn.TextColor3 = Color3.new(1, 1, 1)
 AnchorBtn.Text = "ANCLA PISO: OFF"
 AnchorBtn.Font = Enum.Font.GothamBold
 AnchorBtn.TextSize = 13
 AnchorBtn.ZIndex = 2
-AnchorBtn.Parent = MainFrame
+AnchorBtn.Parent = pageAncla
 Instance.new("UICorner", AnchorBtn).CornerRadius = UDim.new(0, 6)
 
--- Separador horizontal inferior: Anti-Regalos (Simple + v4)
-local BottomDivider = Instance.new("Frame")
-BottomDivider.Size = UDim2.new(1, -20, 0, 2)
-BottomDivider.Position = UDim2.new(0, 10, 0, 212)
-BottomDivider.BackgroundColor3 = Color3.fromRGB(130, 134, 155)
-BottomDivider.BackgroundTransparency = 0.35
-BottomDivider.BorderSizePixel = 0
-BottomDivider.ZIndex = 2
-BottomDivider.Parent = MainFrame
+local AnclaObitoBtn = Instance.new("TextButton")
+AnclaObitoBtn.Size = UDim2.new(1, -10, 0, 44)
+AnclaObitoBtn.Position = UDim2.new(0, 4, 0, 196)
+AnclaObitoBtn.BackgroundColor3 = Color3.fromRGB(200, 50, 50)
+AnclaObitoBtn.TextColor3 = Color3.new(1, 1, 1)
+AnclaObitoBtn.Text = "obito/sit (Anti-Sit): OFF"
+AnclaObitoBtn.Font = Enum.Font.GothamBold
+AnclaObitoBtn.TextSize = 13
+AnclaObitoBtn.ZIndex = 2
+AnclaObitoBtn.Parent = pageAncla
+Instance.new("UICorner", AnclaObitoBtn).CornerRadius = UDim.new(0, 6)
+
+-- ==========================================
+-- PESTAÑA 2: CORRER / SALTAR (AVATAR)
+-- ==========================================
+local pageRunJump = createPage("CorrerSaltar")
+
+local RunJumpTitle = Instance.new("TextLabel")
+RunJumpTitle.Size = UDim2.new(1, -10, 0, 26)
+RunJumpTitle.Position = UDim2.new(0, 4, 0, 2)
+RunJumpTitle.BackgroundTransparency = 1
+RunJumpTitle.Text = "Correr y Saltar (Límite Avatar)"
+RunJumpTitle.TextColor3 = Color3.fromRGB(255, 215, 0)
+RunJumpTitle.Font = Enum.Font.GothamBold
+RunJumpTitle.TextSize = 14
+RunJumpTitle.TextXAlignment = Enum.TextXAlignment.Left
+RunJumpTitle.ZIndex = 2
+RunJumpTitle.Parent = pageRunJump
+
+local RunTargetLabel = Instance.new("TextLabel")
+RunTargetLabel.Size = UDim2.new(1, -10, 0, 24)
+RunTargetLabel.Position = UDim2.new(0, 4, 0, 32)
+RunTargetLabel.BackgroundTransparency = 1
+RunTargetLabel.Text = "Subir Correr hasta: " .. tostring(TargetRunSpeed) .. " (Base: " .. tostring(DEFAULT_WALK) .. ")"
+RunTargetLabel.TextColor3 = Color3.fromRGB(205, 235, 255)
+RunTargetLabel.Font = Enum.Font.GothamBold
+RunTargetLabel.TextSize = 12
+RunTargetLabel.TextXAlignment = Enum.TextXAlignment.Left
+RunTargetLabel.ZIndex = 2
+RunTargetLabel.Parent = pageRunJump
+
+local RunUpBtn = Instance.new("TextButton")
+RunUpBtn.Size = UDim2.new(0.48, -6, 0, 36)
+RunUpBtn.Position = UDim2.new(0, 4, 0, 60)
+RunUpBtn.BackgroundColor3 = Color3.fromRGB(45, 185, 95)
+RunUpBtn.TextColor3 = Color3.new(1, 1, 1)
+RunUpBtn.Text = "+ Subir Correr"
+RunUpBtn.Font = Enum.Font.GothamBold
+RunUpBtn.TextSize = 12
+RunUpBtn.ZIndex = 2
+RunUpBtn.Parent = pageRunJump
+Instance.new("UICorner", RunUpBtn).CornerRadius = UDim.new(0, 6)
+
+local RunDownBtn = Instance.new("TextButton")
+RunDownBtn.Size = UDim2.new(0.48, -6, 0, 36)
+RunDownBtn.Position = UDim2.new(0.51, 2, 0, 60)
+RunDownBtn.BackgroundColor3 = Color3.fromRGB(215, 95, 55)
+RunDownBtn.TextColor3 = Color3.new(1, 1, 1)
+RunDownBtn.Text = "- Bajar Correr"
+RunDownBtn.Font = Enum.Font.GothamBold
+RunDownBtn.TextSize = 12
+RunDownBtn.ZIndex = 2
+RunDownBtn.Parent = pageRunJump
+Instance.new("UICorner", RunDownBtn).CornerRadius = UDim.new(0, 6)
+
+local JumpTargetLabel = Instance.new("TextLabel")
+JumpTargetLabel.Size = UDim2.new(1, -10, 0, 24)
+JumpTargetLabel.Position = UDim2.new(0, 4, 0, 104)
+JumpTargetLabel.BackgroundTransparency = 1
+JumpTargetLabel.Text = "Subir Saltar hasta: " .. tostring(TargetJumpPower) .. " (Base: " .. tostring(DEFAULT_JUMP) .. ")"
+JumpTargetLabel.TextColor3 = Color3.fromRGB(205, 235, 255)
+JumpTargetLabel.Font = Enum.Font.GothamBold
+JumpTargetLabel.TextSize = 12
+JumpTargetLabel.TextXAlignment = Enum.TextXAlignment.Left
+JumpTargetLabel.ZIndex = 2
+JumpTargetLabel.Parent = pageRunJump
+
+local JumpUpBtn = Instance.new("TextButton")
+JumpUpBtn.Size = UDim2.new(0.48, -6, 0, 36)
+JumpUpBtn.Position = UDim2.new(0, 4, 0, 132)
+JumpUpBtn.BackgroundColor3 = Color3.fromRGB(45, 185, 95)
+JumpUpBtn.TextColor3 = Color3.new(1, 1, 1)
+JumpUpBtn.Text = "+ Subir Saltar"
+JumpUpBtn.Font = Enum.Font.GothamBold
+JumpUpBtn.TextSize = 12
+JumpUpBtn.ZIndex = 2
+JumpUpBtn.Parent = pageRunJump
+Instance.new("UICorner", JumpUpBtn).CornerRadius = UDim.new(0, 6)
+
+local JumpDownBtn = Instance.new("TextButton")
+JumpDownBtn.Size = UDim2.new(0.48, -6, 0, 36)
+JumpDownBtn.Position = UDim2.new(0.51, 2, 0, 132)
+JumpDownBtn.BackgroundColor3 = Color3.fromRGB(215, 95, 55)
+JumpDownBtn.TextColor3 = Color3.new(1, 1, 1)
+JumpDownBtn.Text = "- Bajar Saltar"
+JumpDownBtn.Font = Enum.Font.GothamBold
+JumpDownBtn.TextSize = 12
+JumpDownBtn.ZIndex = 2
+JumpDownBtn.Parent = pageRunJump
+Instance.new("UICorner", JumpDownBtn).CornerRadius = UDim.new(0, 6)
+
+local RunJumpToggleBtn = Instance.new("TextButton")
+RunJumpToggleBtn.Size = UDim2.new(0.64, -6, 0, 40)
+RunJumpToggleBtn.Position = UDim2.new(0, 4, 0, 180)
+RunJumpToggleBtn.BackgroundColor3 = Color3.fromRGB(200, 50, 50)
+RunJumpToggleBtn.TextColor3 = Color3.new(1, 1, 1)
+RunJumpToggleBtn.Text = "CORRER / SALTAR: OFF"
+RunJumpToggleBtn.Font = Enum.Font.GothamBold
+RunJumpToggleBtn.TextSize = 12
+RunJumpToggleBtn.ZIndex = 2
+RunJumpToggleBtn.Parent = pageRunJump
+Instance.new("UICorner", RunJumpToggleBtn).CornerRadius = UDim.new(0, 6)
+
+local ResetRunJumpBtn = Instance.new("TextButton")
+ResetRunJumpBtn.Size = UDim2.new(0.33, 0, 0, 40)
+ResetRunJumpBtn.Position = UDim2.new(0.66, 2, 0, 180)
+ResetRunJumpBtn.BackgroundColor3 = Color3.fromRGB(90, 95, 115)
+ResetRunJumpBtn.TextColor3 = Color3.new(1, 1, 1)
+ResetRunJumpBtn.Text = "Base (16/50)"
+ResetRunJumpBtn.Font = Enum.Font.GothamBold
+ResetRunJumpBtn.TextSize = 11
+ResetRunJumpBtn.ZIndex = 2
+ResetRunJumpBtn.Parent = pageRunJump
+Instance.new("UICorner", ResetRunJumpBtn).CornerRadius = UDim.new(0, 6)
+
+-- ==========================================
+-- PESTAÑA 3: MIS EMOTES Y ANIMACIONES DEL JUEGO
+-- ==========================================
+local pageAnim = createPage("Animaciones")
+
+local AnimHeaderRow = Instance.new("Frame")
+AnimHeaderRow.Size = UDim2.new(1, -6, 0, 22)
+AnimHeaderRow.Position = UDim2.new(0, 2, 0, 0)
+AnimHeaderRow.BackgroundTransparency = 1
+AnimHeaderRow.ZIndex = 2
+AnimHeaderRow.Parent = pageAnim
+
+local AnimTitle = Instance.new("TextLabel")
+AnimTitle.Size = UDim2.new(0.62, 0, 1, 0)
+AnimTitle.Position = UDim2.new(0, 0, 0, 0)
+AnimTitle.BackgroundTransparency = 1
+AnimTitle.Text = "Mis Emotes y Animaciones"
+AnimTitle.TextColor3 = Color3.fromRGB(255, 215, 0)
+AnimTitle.Font = Enum.Font.GothamBold
+AnimTitle.TextSize = 14
+AnimTitle.TextXAlignment = Enum.TextXAlignment.Left
+AnimTitle.ZIndex = 2
+AnimTitle.Parent = AnimHeaderRow
+
+local AnimStatusLabel = Instance.new("TextLabel")
+AnimStatusLabel.Size = UDim2.new(0.38, 0, 1, 0)
+AnimStatusLabel.Position = UDim2.new(0.62, 0, 0, 0)
+AnimStatusLabel.BackgroundTransparency = 1
+AnimStatusLabel.Text = "Activa: Ninguna"
+AnimStatusLabel.TextColor3 = Color3.fromRGB(185, 225, 255)
+AnimStatusLabel.Font = Enum.Font.GothamSemibold
+AnimStatusLabel.TextSize = 11
+AnimStatusLabel.TextXAlignment = Enum.TextXAlignment.Right
+AnimStatusLabel.TextTruncate = Enum.TextTruncate.AtEnd
+AnimStatusLabel.ZIndex = 2
+AnimStatusLabel.Parent = AnimHeaderRow
+
+local AnimSearchBox = Instance.new("TextBox")
+AnimSearchBox.Size = UDim2.new(0.66, -4, 0, 28)
+AnimSearchBox.Position = UDim2.new(0, 2, 0, 24)
+AnimSearchBox.BackgroundColor3 = Color3.fromRGB(35, 37, 48)
+AnimSearchBox.BackgroundTransparency = 0.15
+AnimSearchBox.TextColor3 = Color3.new(1, 1, 1)
+AnimSearchBox.PlaceholderText = "Buscar tu emote o animación..."
+AnimSearchBox.PlaceholderColor3 = Color3.fromRGB(170, 175, 190)
+AnimSearchBox.Text = ""
+AnimSearchBox.Font = Enum.Font.Gotham
+AnimSearchBox.TextSize = 11
+AnimSearchBox.ClearTextOnFocus = false
+AnimSearchBox.ZIndex = 2
+AnimSearchBox.Parent = pageAnim
+Instance.new("UICorner", AnimSearchBox).CornerRadius = UDim.new(0, 6)
+
+local CustomAnimIdBox = Instance.new("TextBox")
+CustomAnimIdBox.Size = UDim2.new(0.33, -2, 0, 28)
+CustomAnimIdBox.Position = UDim2.new(0.67, 0, 0, 24)
+CustomAnimIdBox.BackgroundColor3 = Color3.fromRGB(35, 37, 48)
+CustomAnimIdBox.BackgroundTransparency = 0.15
+CustomAnimIdBox.TextColor3 = Color3.fromRGB(255, 235, 140)
+CustomAnimIdBox.PlaceholderText = "ID / Link..."
+CustomAnimIdBox.PlaceholderColor3 = Color3.fromRGB(165, 170, 185)
+CustomAnimIdBox.Text = ""
+CustomAnimIdBox.Font = Enum.Font.Gotham
+CustomAnimIdBox.TextSize = 11
+CustomAnimIdBox.ClearTextOnFocus = false
+CustomAnimIdBox.ZIndex = 2
+CustomAnimIdBox.Parent = pageAnim
+Instance.new("UICorner", CustomAnimIdBox).CornerRadius = UDim.new(0, 6)
+
+local FilterAllBtn = Instance.new("TextButton")
+FilterAllBtn.Size = UDim2.new(0.24, -2, 0, 26)
+FilterAllBtn.Position = UDim2.new(0, 2, 0, 56)
+FilterAllBtn.BackgroundColor3 = Color3.fromRGB(120, 85, 215)
+FilterAllBtn.TextColor3 = Color3.new(1, 1, 1)
+FilterAllBtn.Text = "Todos"
+FilterAllBtn.Font = Enum.Font.GothamBold
+FilterAllBtn.TextSize = 11
+FilterAllBtn.ZIndex = 2
+FilterAllBtn.Parent = pageAnim
+Instance.new("UICorner", FilterAllBtn).CornerRadius = UDim.new(0, 6)
+
+local FilterEmoteBtn = Instance.new("TextButton")
+FilterEmoteBtn.Size = UDim2.new(0.24, -2, 0, 26)
+FilterEmoteBtn.Position = UDim2.new(0.25, 0, 0, 56)
+FilterEmoteBtn.BackgroundColor3 = Color3.fromRGB(38, 40, 52)
+FilterEmoteBtn.TextColor3 = Color3.fromRGB(205, 210, 225)
+FilterEmoteBtn.Text = "Mis Emotes"
+FilterEmoteBtn.Font = Enum.Font.GothamBold
+FilterEmoteBtn.TextSize = 11
+FilterEmoteBtn.ZIndex = 2
+FilterEmoteBtn.Parent = pageAnim
+Instance.new("UICorner", FilterEmoteBtn).CornerRadius = UDim.new(0, 6)
+
+local FilterAnimBtn = Instance.new("TextButton")
+FilterAnimBtn.Size = UDim2.new(0.24, -2, 0, 26)
+FilterAnimBtn.Position = UDim2.new(0.50, -2, 0, 56)
+FilterAnimBtn.BackgroundColor3 = Color3.fromRGB(38, 40, 52)
+FilterAnimBtn.TextColor3 = Color3.fromRGB(205, 210, 225)
+FilterAnimBtn.Text = "Anims"
+FilterAnimBtn.Font = Enum.Font.GothamBold
+FilterAnimBtn.TextSize = 11
+FilterAnimBtn.ZIndex = 2
+FilterAnimBtn.Parent = pageAnim
+Instance.new("UICorner", FilterAnimBtn).CornerRadius = UDim.new(0, 6)
+
+local StopAnimBtn = Instance.new("TextButton")
+StopAnimBtn.Size = UDim2.new(0.26, -2, 0, 26)
+StopAnimBtn.Position = UDim2.new(0.74, -2, 0, 56)
+StopAnimBtn.BackgroundColor3 = Color3.fromRGB(205, 55, 55)
+StopAnimBtn.TextColor3 = Color3.new(1, 1, 1)
+StopAnimBtn.Text = "Detener"
+StopAnimBtn.Font = Enum.Font.GothamBold
+StopAnimBtn.TextSize = 11
+StopAnimBtn.ZIndex = 2
+StopAnimBtn.Parent = pageAnim
+Instance.new("UICorner", StopAnimBtn).CornerRadius = UDim.new(0, 6)
+
+local AnimLoopToggleBtn = Instance.new("TextButton")
+AnimLoopToggleBtn.Size = UDim2.new(0.49, -4, 0, 26)
+AnimLoopToggleBtn.Position = UDim2.new(0, 2, 0, 86)
+AnimLoopToggleBtn.BackgroundColor3 = Color3.fromRGB(45, 185, 95)
+AnimLoopToggleBtn.TextColor3 = Color3.new(1, 1, 1)
+AnimLoopToggleBtn.Text = "Bucle: ON"
+AnimLoopToggleBtn.Font = Enum.Font.GothamBold
+AnimLoopToggleBtn.TextSize = 11
+AnimLoopToggleBtn.ZIndex = 2
+AnimLoopToggleBtn.Parent = pageAnim
+Instance.new("UICorner", AnimLoopToggleBtn).CornerRadius = UDim.new(0, 6)
+
+local ReloadAnimBtn = Instance.new("TextButton")
+ReloadAnimBtn.Size = UDim2.new(0.49, -4, 0, 26)
+ReloadAnimBtn.Position = UDim2.new(0.51, 0, 0, 86)
+ReloadAnimBtn.BackgroundColor3 = Color3.fromRGB(70, 95, 195)
+ReloadAnimBtn.TextColor3 = Color3.new(1, 1, 1)
+ReloadAnimBtn.Text = "Detectar Mis Emotes"
+ReloadAnimBtn.Font = Enum.Font.GothamBold
+ReloadAnimBtn.TextSize = 11
+ReloadAnimBtn.ZIndex = 2
+ReloadAnimBtn.Parent = pageAnim
+Instance.new("UICorner", ReloadAnimBtn).CornerRadius = UDim.new(0, 6)
+
+local AnimListFrame = Instance.new("ScrollingFrame")
+AnimListFrame.Name = "AnimListFrame"
+AnimListFrame.Size = UDim2.new(1, -6, 1, -118)
+AnimListFrame.Position = UDim2.new(0, 2, 0, 116)
+AnimListFrame.BackgroundColor3 = Color3.fromRGB(20, 22, 30)
+AnimListFrame.BackgroundTransparency = 0.25
+AnimListFrame.BorderSizePixel = 0
+AnimListFrame.ScrollBarThickness = 5
+AnimListFrame.CanvasSize = UDim2.new(0, 0, 0, 0)
+AnimListFrame.ZIndex = 2
+AnimListFrame.Parent = pageAnim
+Instance.new("UICorner", AnimListFrame).CornerRadius = UDim.new(0, 8)
+
+local animListLayout = Instance.new("UIListLayout", AnimListFrame)
+animListLayout.Padding = UDim.new(0, 5)
+animListLayout.SortOrder = Enum.SortOrder.LayoutOrder
+
+local animListPad = Instance.new("UIPadding", AnimListFrame)
+animListPad.PaddingTop = UDim.new(0, 6)
+animListPad.PaddingBottom = UDim.new(0, 6)
+animListPad.PaddingLeft = UDim.new(0, 6)
+animListPad.PaddingRight = UDim.new(0, 6)
+
+animListLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+	AnimListFrame.CanvasSize = UDim2.new(0, 0, 0, animListLayout.AbsoluteContentSize.Y + 14)
+end)
+
+-- ==========================================
+-- PESTAÑA 4: FLING
+-- ==========================================
+local pageFling = createPage("Fling")
+
+local FlingTitle = Instance.new("TextLabel")
+FlingTitle.Size = UDim2.new(1, -10, 0, 28)
+FlingTitle.Position = UDim2.new(0, 4, 0, 4)
+FlingTitle.BackgroundTransparency = 1
+FlingTitle.Text = "Fling Moto / Vacío"
+FlingTitle.TextColor3 = Color3.fromRGB(255, 215, 0)
+FlingTitle.Font = Enum.Font.GothamBold
+FlingTitle.TextSize = 15
+FlingTitle.TextXAlignment = Enum.TextXAlignment.Left
+FlingTitle.ZIndex = 2
+FlingTitle.Parent = pageFling
+
+local NameBox = Instance.new("TextBox")
+NameBox.Size = UDim2.new(1, -10, 0, 38)
+NameBox.Position = UDim2.new(0, 4, 0, 38)
+NameBox.BackgroundColor3 = Color3.fromRGB(35, 37, 48)
+NameBox.BackgroundTransparency = 0.15
+NameBox.TextColor3 = Color3.new(1, 1, 1)
+NameBox.PlaceholderText = "Escribe las primeras letras del jugador..."
+NameBox.PlaceholderColor3 = Color3.fromRGB(175, 180, 195)
+NameBox.Text = ""
+NameBox.Font = Enum.Font.Gotham
+NameBox.TextSize = 12
+NameBox.ClearTextOnFocus = false
+NameBox.ZIndex = 2
+NameBox.Parent = pageFling
+Instance.new("UICorner", NameBox).CornerRadius = UDim.new(0, 6)
+
+local DetectedLabel = Instance.new("TextLabel")
+DetectedLabel.Size = UDim2.new(1, -10, 0, 42)
+DetectedLabel.Position = UDim2.new(0, 4, 0, 84)
+DetectedLabel.BackgroundTransparency = 1
+DetectedLabel.Text = "Objetivo: Ninguno"
+DetectedLabel.TextColor3 = Color3.fromRGB(205, 205, 215)
+DetectedLabel.Font = Enum.Font.GothamSemibold
+DetectedLabel.TextSize = 12
+DetectedLabel.TextWrapped = true
+DetectedLabel.TextXAlignment = Enum.TextXAlignment.Left
+DetectedLabel.ZIndex = 2
+DetectedLabel.Parent = pageFling
+
+local FlingBtn = Instance.new("TextButton")
+FlingBtn.Size = UDim2.new(1, -10, 0, 46)
+FlingBtn.Position = UDim2.new(0, 4, 0, 136)
+FlingBtn.BackgroundColor3 = Color3.fromRGB(0, 140, 255)
+FlingBtn.TextColor3 = Color3.new(1, 1, 1)
+FlingBtn.Text = "FLING: OFF"
+FlingBtn.Font = Enum.Font.GothamBold
+FlingBtn.TextSize = 14
+FlingBtn.ZIndex = 2
+FlingBtn.Parent = pageFling
+Instance.new("UICorner", FlingBtn).CornerRadius = UDim.new(0, 6)
+
+-- ==========================================
+-- PESTAÑA 5: VUELOS (VFLY + FLY + VELOCIDAD)
+-- ==========================================
+local pageVuelos = createPage("Vuelos")
+
+local VuelosTitle = Instance.new("TextLabel")
+VuelosTitle.Size = UDim2.new(1, -10, 0, 28)
+VuelosTitle.Position = UDim2.new(0, 4, 0, 4)
+VuelosTitle.BackgroundTransparency = 1
+VuelosTitle.Text = "Modo de Vuelos (VFly / Fly)"
+VuelosTitle.TextColor3 = Color3.fromRGB(255, 215, 0)
+VuelosTitle.Font = Enum.Font.GothamBold
+VuelosTitle.TextSize = 15
+VuelosTitle.TextXAlignment = Enum.TextXAlignment.Left
+VuelosTitle.ZIndex = 2
+VuelosTitle.Parent = pageVuelos
+
+local VFlyBtn = Instance.new("TextButton")
+VFlyBtn.Size = UDim2.new(0.48, -6, 0, 44)
+VFlyBtn.Position = UDim2.new(0, 4, 0, 40)
+VFlyBtn.BackgroundColor3 = Color3.fromRGB(60, 120, 220)
+VFlyBtn.TextColor3 = Color3.new(1, 1, 1)
+VFlyBtn.Text = "VFly: OFF"
+VFlyBtn.Font = Enum.Font.GothamBold
+VFlyBtn.TextSize = 13
+VFlyBtn.ZIndex = 2
+VFlyBtn.Parent = pageVuelos
+Instance.new("UICorner", VFlyBtn).CornerRadius = UDim.new(0, 6)
+
+local FlyBtn = Instance.new("TextButton")
+FlyBtn.Size = UDim2.new(0.48, -6, 0, 44)
+FlyBtn.Position = UDim2.new(0.51, 2, 0, 40)
+FlyBtn.BackgroundColor3 = Color3.fromRGB(60, 120, 220)
+FlyBtn.TextColor3 = Color3.new(1, 1, 1)
+FlyBtn.Text = "Fly: OFF"
+FlyBtn.Font = Enum.Font.GothamBold
+FlyBtn.TextSize = 13
+FlyBtn.ZIndex = 2
+FlyBtn.Parent = pageVuelos
+Instance.new("UICorner", FlyBtn).CornerRadius = UDim.new(0, 6)
+
+local SpeedLabel = Instance.new("TextLabel")
+SpeedLabel.Size = UDim2.new(1, -10, 0, 32)
+SpeedLabel.Position = UDim2.new(0, 4, 0, 96)
+SpeedLabel.BackgroundTransparency = 1
+SpeedLabel.Text = "Velocidad VFly/Fly: " .. tostring(FlightSpeed)
+SpeedLabel.TextColor3 = Color3.fromRGB(220, 235, 255)
+SpeedLabel.Font = Enum.Font.GothamBold
+SpeedLabel.TextSize = 13
+SpeedLabel.ZIndex = 2
+SpeedLabel.Parent = pageVuelos
+
+local SpeedUpBtn = Instance.new("TextButton")
+SpeedUpBtn.Size = UDim2.new(0.48, -6, 0, 44)
+SpeedUpBtn.Position = UDim2.new(0, 4, 0, 136)
+SpeedUpBtn.BackgroundColor3 = Color3.fromRGB(45, 185, 95)
+SpeedUpBtn.TextColor3 = Color3.new(1, 1, 1)
+SpeedUpBtn.Text = "+ Velocidad"
+SpeedUpBtn.Font = Enum.Font.GothamBold
+SpeedUpBtn.TextSize = 13
+SpeedUpBtn.ZIndex = 2
+SpeedUpBtn.Parent = pageVuelos
+Instance.new("UICorner", SpeedUpBtn).CornerRadius = UDim.new(0, 6)
+
+local SpeedDownBtn = Instance.new("TextButton")
+SpeedDownBtn.Size = UDim2.new(0.48, -6, 0, 44)
+SpeedDownBtn.Position = UDim2.new(0.51, 2, 0, 136)
+SpeedDownBtn.BackgroundColor3 = Color3.fromRGB(215, 95, 55)
+SpeedDownBtn.TextColor3 = Color3.new(1, 1, 1)
+SpeedDownBtn.Text = "- Velocidad"
+SpeedDownBtn.Font = Enum.Font.GothamBold
+SpeedDownBtn.TextSize = 13
+SpeedDownBtn.ZIndex = 2
+SpeedDownBtn.Parent = pageVuelos
+Instance.new("UICorner", SpeedDownBtn).CornerRadius = UDim.new(0, 6)
+
+-- ==========================================
+-- PESTAÑA 6: PROTECCIÓN
+-- ==========================================
+local pageProt = createPage("Proteccion")
+
+local ProtTitle = Instance.new("TextLabel")
+ProtTitle.Size = UDim2.new(1, -10, 0, 26)
+ProtTitle.Position = UDim2.new(0, 4, 0, 2)
+ProtTitle.BackgroundTransparency = 1
+ProtTitle.Text = "Protección (Modo Sin Lag / Anti-Sit)"
+ProtTitle.TextColor3 = Color3.fromRGB(255, 215, 0)
+ProtTitle.Font = Enum.Font.GothamBold
+ProtTitle.TextSize = 14
+ProtTitle.TextXAlignment = Enum.TextXAlignment.Left
+ProtTitle.ZIndex = 2
+ProtTitle.Parent = pageProt
+
+local function makeProtBtn(text, yPos, leftCol)
+	local b = Instance.new("TextButton")
+	b.Size = UDim2.new(0.48, -6, 0, 38)
+	b.Position = leftCol and UDim2.new(0, 4, 0, yPos) or UDim2.new(0.51, 2, 0, yPos)
+	b.BackgroundColor3 = Color3.fromRGB(200, 50, 50)
+	b.TextColor3 = Color3.new(1, 1, 1)
+	b.Text = text
+	b.Font = Enum.Font.GothamBold
+	b.TextSize = 12
+	b.ZIndex = 2
+	b.Parent = pageProt
+	Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
+	return b
+end
+
+local NoclipBtn = makeProtBtn("Noclip: OFF", 32, true)
+local WalkFlingBtn = makeProtBtn("WalkFling: OFF", 32, false)
+local AntiFlingBtn = makeProtBtn("AntiFling: OFF", 76, true)
+local TouchBtn = makeProtBtn("Touch: ON", 76, false)
+TouchBtn.BackgroundColor3 = Color3.fromRGB(50, 185, 85)
+
+local ProtObitoBtn = Instance.new("TextButton")
+ProtObitoBtn.Size = UDim2.new(0.48, -6, 0, 38)
+ProtObitoBtn.Position = UDim2.new(0, 4, 0, 120)
+ProtObitoBtn.BackgroundColor3 = Color3.fromRGB(200, 50, 50)
+ProtObitoBtn.TextColor3 = Color3.new(1, 1, 1)
+ProtObitoBtn.Text = "obito/sit (Anti-Sit): OFF"
+ProtObitoBtn.Font = Enum.Font.GothamBold
+ProtObitoBtn.TextSize = 11
+ProtObitoBtn.ZIndex = 2
+ProtObitoBtn.Parent = pageProt
+Instance.new("UICorner", ProtObitoBtn).CornerRadius = UDim.new(0, 6)
+
+local AllProtBtn = Instance.new("TextButton")
+AllProtBtn.Size = UDim2.new(0.48, -6, 0, 38)
+AllProtBtn.Position = UDim2.new(0.51, 2, 0, 120)
+AllProtBtn.BackgroundColor3 = Color3.fromRGB(115, 75, 210)
+AllProtBtn.TextColor3 = Color3.new(1, 1, 1)
+AllProtBtn.Text = "Todo: OFF"
+AllProtBtn.Font = Enum.Font.GothamBold
+AllProtBtn.TextSize = 12
+AllProtBtn.ZIndex = 2
+AllProtBtn.Parent = pageProt
+Instance.new("UICorner", AllProtBtn).CornerRadius = UDim.new(0, 6)
+
+-- ==========================================
+-- PESTAÑA 7: BRING PARTS
+-- ==========================================
+local pageBring = createPage("BringParts")
+
+local BringTitle = Instance.new("TextLabel")
+BringTitle.Size = UDim2.new(1, -10, 0, 26)
+BringTitle.Position = UDim2.new(0, 4, 0, 2)
+BringTitle.BackgroundTransparency = 1
+BringTitle.Text = "Bring Parts (Órbita en Torso)"
+BringTitle.TextColor3 = Color3.fromRGB(255, 215, 0)
+BringTitle.Font = Enum.Font.GothamBold
+BringTitle.TextSize = 14
+BringTitle.TextXAlignment = Enum.TextXAlignment.Left
+BringTitle.ZIndex = 2
+BringTitle.Parent = pageBring
+
+local BringNameBox = Instance.new("TextBox")
+BringNameBox.Size = UDim2.new(1, -10, 0, 36)
+BringNameBox.Position = UDim2.new(0, 4, 0, 32)
+BringNameBox.BackgroundColor3 = Color3.fromRGB(35, 37, 48)
+BringNameBox.BackgroundTransparency = 0.15
+BringNameBox.TextColor3 = Color3.new(1, 1, 1)
+BringNameBox.PlaceholderText = "Escribe las primeras letras del jugador..."
+BringNameBox.PlaceholderColor3 = Color3.fromRGB(175, 180, 195)
+BringNameBox.Text = ""
+BringNameBox.Font = Enum.Font.Gotham
+BringNameBox.TextSize = 12
+BringNameBox.ClearTextOnFocus = false
+BringNameBox.ZIndex = 2
+BringNameBox.Parent = pageBring
+Instance.new("UICorner", BringNameBox).CornerRadius = UDim.new(0, 6)
+
+local BringDetectedLabel = Instance.new("TextLabel")
+BringDetectedLabel.Size = UDim2.new(1, -10, 0, 34)
+BringDetectedLabel.Position = UDim2.new(0, 4, 0, 72)
+BringDetectedLabel.BackgroundTransparency = 1
+BringDetectedLabel.Text = "Jugador: Ninguno"
+BringDetectedLabel.TextColor3 = Color3.fromRGB(205, 205, 215)
+BringDetectedLabel.Font = Enum.Font.GothamSemibold
+BringDetectedLabel.TextSize = 12
+BringDetectedLabel.TextWrapped = true
+BringDetectedLabel.TextXAlignment = Enum.TextXAlignment.Left
+BringDetectedLabel.ZIndex = 2
+BringDetectedLabel.Parent = pageBring
+
+local BringBtn = Instance.new("TextButton")
+BringBtn.Size = UDim2.new(0.48, -6, 0, 42)
+BringBtn.Position = UDim2.new(0, 4, 0, 112)
+BringBtn.BackgroundColor3 = Color3.fromRGB(0, 140, 255)
+BringBtn.TextColor3 = Color3.new(1, 1, 1)
+BringBtn.Text = "BRING: OFF"
+BringBtn.Font = Enum.Font.GothamBold
+BringBtn.TextSize = 12
+BringBtn.ZIndex = 2
+BringBtn.Parent = pageBring
+Instance.new("UICorner", BringBtn).CornerRadius = UDim.new(0, 6)
+
+local BringHoldBtn = Instance.new("TextButton")
+BringHoldBtn.Size = UDim2.new(0.48, -6, 0, 42)
+BringHoldBtn.Position = UDim2.new(0.51, 2, 0, 112)
+BringHoldBtn.BackgroundColor3 = Color3.fromRGB(115, 75, 210)
+BringHoldBtn.TextColor3 = Color3.new(1, 1, 1)
+BringHoldBtn.Text = "Fijar BP: OFF"
+BringHoldBtn.Font = Enum.Font.GothamBold
+BringHoldBtn.TextSize = 12
+BringHoldBtn.ZIndex = 2
+BringHoldBtn.Parent = pageBring
+Instance.new("UICorner", BringHoldBtn).CornerRadius = UDim.new(0, 6)
+
+local ClearBpBtn = Instance.new("TextButton")
+ClearBpBtn.Size = UDim2.new(1, -10, 0, 36)
+ClearBpBtn.Position = UDim2.new(0, 4, 0, 162)
+ClearBpBtn.BackgroundColor3 = Color3.fromRGB(200, 65, 65)
+ClearBpBtn.TextColor3 = Color3.new(1, 1, 1)
+ClearBpBtn.Text = "Limpiar BodyPosition (Break Spam)"
+ClearBpBtn.Font = Enum.Font.GothamBold
+ClearBpBtn.TextSize = 12
+ClearBpBtn.ZIndex = 2
+ClearBpBtn.Parent = pageBring
+Instance.new("UICorner", ClearBpBtn).CornerRadius = UDim.new(0, 6)
+
+-- ==========================================
+-- PESTAÑA 8: ANTI-REGALOS
+-- ==========================================
+local pageAnti = createPage("AntiRegalos")
 
 local AntiTitle = Instance.new("TextLabel")
-AntiTitle.Size = UDim2.new(1, -24, 0, 24)
-AntiTitle.Position = UDim2.new(0, 12, 0, 218)
+AntiTitle.Size = UDim2.new(1, -10, 0, 28)
+AntiTitle.Position = UDim2.new(0, 4, 0, 4)
 AntiTitle.BackgroundTransparency = 1
-AntiTitle.Text = "scrips de orlin_MIAMI & 🎁 ANTI-REGALOS v4"
+AntiTitle.Text = "Anti-Regalos (Simple + v4)"
 AntiTitle.TextColor3 = Color3.fromRGB(255, 215, 0)
 AntiTitle.Font = Enum.Font.GothamBold
-AntiTitle.TextSize = 13
+AntiTitle.TextSize = 14
+AntiTitle.TextXAlignment = Enum.TextXAlignment.Left
 AntiTitle.ZIndex = 2
-AntiTitle.Parent = MainFrame
+AntiTitle.Parent = pageAnti
 
 local statusLabel = Instance.new("TextLabel")
-statusLabel.Size = UDim2.new(1, -24, 0, 20)
-statusLabel.Position = UDim2.new(0, 12, 0, 242)
+statusLabel.Size = UDim2.new(1, -10, 0, 28)
+statusLabel.Position = UDim2.new(0, 4, 0, 36)
 statusLabel.BackgroundTransparency = 1
 statusLabel.Text = "SIMPLE: OFF  |  PROTECCION v4: OFF"
 statusLabel.TextColor3 = Color3.fromRGB(255, 125, 125)
 statusLabel.Font = Enum.Font.GothamBold
 statusLabel.TextSize = 12
+statusLabel.TextXAlignment = Enum.TextXAlignment.Left
 statusLabel.ZIndex = 2
-statusLabel.Parent = MainFrame
+statusLabel.Parent = pageAnti
 
 local toggleSimpleBtn = Instance.new("TextButton")
-toggleSimpleBtn.Size = UDim2.new(0, 230, 0, 38)
-toggleSimpleBtn.Position = UDim2.new(0, 12, 0, 270)
+toggleSimpleBtn.Size = UDim2.new(1, -10, 0, 42)
+toggleSimpleBtn.Position = UDim2.new(0, 4, 0, 74)
 toggleSimpleBtn.BackgroundColor3 = Color3.fromRGB(220, 60, 40)
 toggleSimpleBtn.Text = "Anti-Regalo Simple: OFF"
 toggleSimpleBtn.TextColor3 = Color3.new(1, 1, 1)
 toggleSimpleBtn.Font = Enum.Font.GothamBold
 toggleSimpleBtn.TextSize = 12
 toggleSimpleBtn.ZIndex = 2
-toggleSimpleBtn.Parent = MainFrame
+toggleSimpleBtn.Parent = pageAnti
 Instance.new("UICorner", toggleSimpleBtn).CornerRadius = UDim.new(0, 6)
 
 local btnOnV4 = Instance.new("TextButton")
-btnOnV4.Size = UDim2.new(0, 110, 0, 38)
-btnOnV4.Position = UDim2.new(0, 260, 0, 270)
+btnOnV4.Size = UDim2.new(0.48, -6, 0, 42)
+btnOnV4.Position = UDim2.new(0, 4, 0, 126)
 btnOnV4.BackgroundColor3 = Color3.fromRGB(0, 180, 80)
 btnOnV4.Text = "v4: ACTIVAR"
 btnOnV4.TextColor3 = Color3.new(1, 1, 1)
 btnOnV4.Font = Enum.Font.GothamBold
 btnOnV4.TextSize = 12
 btnOnV4.ZIndex = 2
-btnOnV4.Parent = MainFrame
+btnOnV4.Parent = pageAnti
 Instance.new("UICorner", btnOnV4).CornerRadius = UDim.new(0, 6)
 
 local btnOffV4 = Instance.new("TextButton")
-btnOffV4.Size = UDim2.new(0, 110, 0, 38)
-btnOffV4.Position = UDim2.new(0, 376, 0, 270)
+btnOffV4.Size = UDim2.new(0.48, -6, 0, 42)
+btnOffV4.Position = UDim2.new(0.51, 2, 0, 126)
 btnOffV4.BackgroundColor3 = Color3.fromRGB(200, 50, 50)
 btnOffV4.Text = "v4: DESACTIVAR"
 btnOffV4.TextColor3 = Color3.new(1, 1, 1)
 btnOffV4.Font = Enum.Font.GothamBold
 btnOffV4.TextSize = 12
 btnOffV4.ZIndex = 2
-btnOffV4.Parent = MainFrame
+btnOffV4.Parent = pageAnti
 Instance.new("UICorner", btnOffV4).CornerRadius = UDim.new(0, 6)
 
+selectTab("Ancla")
+
 -- ==========================================
--- ARRASTRAR VENTANA (MOUSE Y TÁCTIL)
+-- ARRASTRAR VENTANA Y LOGO MINIMIZADO
 -- ==========================================
+local function setMinimizedState(minimized)
+	MainFrame.Visible = not minimized
+	MiniLogoBtn.Visible = minimized
+end
+
 do
 	local dragging = false
 	local dragStart, startPos
@@ -583,23 +1345,722 @@ do
 	UserInputService.InputChanged:Connect(onDragMove)
 end
 
+do
+	local logoDragging = false
+	local logoMoved = false
+	local logoDragStart, logoStartPos
+
+	MiniLogoBtn.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			logoDragging = true
+			logoMoved = false
+			logoDragStart = input.Position
+			logoStartPos = MiniLogoBtn.Position
+		end
+	end)
+
+	UserInputService.InputChanged:Connect(function(input)
+		if logoDragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+			local delta = input.Position - logoDragStart
+			if delta.Magnitude > 8 then
+				logoMoved = true
+			end
+			MiniLogoBtn.Position = UDim2.new(
+				logoStartPos.X.Scale,
+				logoStartPos.X.Offset + delta.X,
+				logoStartPos.Y.Scale,
+				logoStartPos.Y.Offset + delta.Y
+			)
+		end
+	end)
+
+	MiniLogoBtn.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			local wasClick = logoDragging and not logoMoved
+			logoDragging = false
+			if wasClick then
+				setMinimizedState(false)
+			end
+		end
+	end)
+end
+
 -- ==========================================
--- LÓGICA FLING MOTO/VACÍO + ANCLA PISO
+-- LÓGICA CORRER / SALTAR (AVATAR)
 -- ==========================================
-local function FindPlayer(partialName)
-	if partialName == "" then return nil end
-	local search = string.lower(partialName)
-	for _, plr in ipairs(Players:GetPlayers()) do
-		if plr ~= LocalPlayer then
-			local uName = string.lower(plr.Name)
-			local dName = string.lower(plr.DisplayName)
-			if string.sub(uName, 1, #search) == search or string.sub(dName, 1, #search) == search then
-				return plr
+local function refreshRunJumpUI()
+	RunTargetLabel.Text = "Subir Correr hasta: " .. tostring(TargetRunSpeed) .. " (Base: " .. tostring(DEFAULT_WALK) .. ")"
+	JumpTargetLabel.Text = "Subir Saltar hasta: " .. tostring(TargetJumpPower) .. " (Base: " .. tostring(DEFAULT_JUMP) .. ")"
+	RunJumpToggleBtn.Text = RunJumpActive and "CORRER / SALTAR: ON" or "CORRER / SALTAR: OFF"
+	RunJumpToggleBtn.BackgroundColor3 = RunJumpActive and Color3.fromRGB(50, 200, 50) or Color3.fromRGB(200, 50, 50)
+end
+
+local function applyRunJumpToHumanoid(hum)
+	if not hum then return end
+	if RunJumpActive then
+		hum.UseJumpPower = true
+		hum.WalkSpeed = TargetRunSpeed
+		hum.JumpPower = TargetJumpPower
+	else
+		hum.WalkSpeed = DEFAULT_WALK
+		hum.JumpPower = DEFAULT_JUMP
+	end
+end
+
+local function setRunJumpActive(state)
+	RunJumpActive = state
+	refreshRunJumpUI()
+
+	if RunJumpConn then
+		RunJumpConn:Disconnect()
+		RunJumpConn = nil
+	end
+
+	local hum = cachedMyHum or (LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid"))
+	applyRunJumpToHumanoid(hum)
+
+	if RunJumpActive then
+		RunJumpConn = RunService.Heartbeat:Connect(function()
+			if not RunJumpActive then return end
+			local currentHum = cachedMyHum or (LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid"))
+			if currentHum then
+				if currentHum.WalkSpeed ~= TargetRunSpeed then
+					currentHum.WalkSpeed = TargetRunSpeed
+				end
+				if currentHum.JumpPower ~= TargetJumpPower then
+					currentHum.JumpPower = TargetJumpPower
+				end
+			end
+		end)
+	end
+end
+
+RunUpBtn.MouseButton1Click:Connect(function()
+	TargetRunSpeed = math.min(250, TargetRunSpeed + 4)
+	refreshRunJumpUI()
+	if RunJumpActive then
+		applyRunJumpToHumanoid(cachedMyHum)
+	end
+end)
+
+RunDownBtn.MouseButton1Click:Connect(function()
+	TargetRunSpeed = math.max(16, TargetRunSpeed - 4)
+	refreshRunJumpUI()
+	if RunJumpActive then
+		applyRunJumpToHumanoid(cachedMyHum)
+	end
+end)
+
+JumpUpBtn.MouseButton1Click:Connect(function()
+	TargetJumpPower = math.min(300, TargetJumpPower + 10)
+	refreshRunJumpUI()
+	if RunJumpActive then
+		applyRunJumpToHumanoid(cachedMyHum)
+	end
+end)
+
+JumpDownBtn.MouseButton1Click:Connect(function()
+	TargetJumpPower = math.max(50, TargetJumpPower - 10)
+	refreshRunJumpUI()
+	if RunJumpActive then
+		applyRunJumpToHumanoid(cachedMyHum)
+	end
+end)
+
+RunJumpToggleBtn.MouseButton1Click:Connect(function()
+	setRunJumpActive(not RunJumpActive)
+end)
+
+ResetRunJumpBtn.MouseButton1Click:Connect(function()
+	TargetRunSpeed = DEFAULT_WALK
+	TargetJumpPower = DEFAULT_JUMP
+	refreshRunJumpUI()
+	if RunJumpActive then
+		applyRunJumpToHumanoid(cachedMyHum)
+	end
+end)
+
+-- ==========================================
+-- LÓGICA MIS EMOTES COMPRADOS/EQUIPADOS + ANIMACIONES
+-- ==========================================
+local function normalizarAnimId(rawId)
+	if typeof(rawId) == "Instance" and rawId:IsA("Animation") then
+		rawId = rawId.AnimationId
+	end
+	if type(rawId) == "number" then
+		return "rbxassetid://" .. tostring(rawId)
+	end
+	if type(rawId) ~= "string" then
+		return nil
+	end
+	local trimmed = rawId:match("^%s*(.-)%s*$")
+	if not trimmed or trimmed == "" then
+		return nil
+	end
+	if trimmed:match("^%d+$") then
+		return "rbxassetid://" .. trimmed
+	end
+	local numId = trimmed:match("rbxassetid://(%d+)") or trimmed:match("id=(%d+)")
+	if numId then
+		return "rbxassetid://" .. numId
+	end
+	return trimmed
+end
+
+local function obtenerAnimator()
+	local char = LocalPlayer.Character
+	if not char then return nil, nil end
+	local hum = cachedMyHum or char:FindFirstChildOfClass("Humanoid")
+	if not hum then return nil, nil end
+	local animator = hum:FindFirstChildOfClass("Animator")
+	if not animator then
+		animator = Instance.new("Animator")
+		animator.Parent = hum
+	end
+	return hum, animator
+end
+
+local function detenerAnimacionActiva()
+	ActiveAnimEntry = nil
+	if ActiveAnimTrack then
+		pcall(function()
+			ActiveAnimTrack:Stop(0.15)
+			ActiveAnimTrack:Destroy()
+		end)
+		ActiveAnimTrack = nil
+	end
+	AnimStatusLabel.Text = "Activa: Ninguna"
+end
+
+local function reproducirAnimacionEntry(entry)
+	if not entry or not entry.animId then return end
+	local hum, animator = obtenerAnimator()
+	if not (hum and animator) then return end
+
+	detenerAnimacionActiva()
+
+	local animInst = Instance.new("Animation")
+	animInst.AnimationId = entry.animId
+
+	local okLoad, track = pcall(function()
+		return animator:LoadAnimation(animInst)
+	end)
+	animInst:Destroy()
+
+	if okLoad and track then
+		ActiveAnimEntry = entry
+		ActiveAnimTrack = track
+		track.Priority = entry.isEmote and Enum.AnimationPriority.Action or Enum.AnimationPriority.Movement
+		track.Looped = AnimLoopActive
+		pcall(function()
+			track:Play(0.15)
+		end)
+		AnimStatusLabel.Text = entry.name
+	end
+end
+
+local function extraerEmotesDesdeDescription(descObj, listOut, seenOut, sourceLabel)
+	if not descObj then return end
+
+	local function pushEmote(emoteName, rawId)
+		local animId = normalizarAnimId(rawId)
+		if not animId then return end
+		local cleanName = tostring(emoteName or "Emote")
+		local key = "E:" .. animId .. ":" .. cleanName:lower()
+		if seenOut[key] then return end
+		seenOut[key] = true
+		table.insert(listOut, {
+			name = cleanName,
+			animId = animId,
+			isEmote = true,
+			source = sourceLabel or "Mi Cuenta",
+		})
+	end
+
+	local okEmotes, emotesMap = pcall(function()
+		return descObj:GetEmotes()
+	end)
+	if okEmotes and type(emotesMap) == "table" then
+		for emoteName, idList in pairs(emotesMap) do
+			if type(idList) == "table" then
+				for idx, idVal in ipairs(idList) do
+					local label = (#idList > 1) and (tostring(emoteName) .. " #" .. tostring(idx)) or tostring(emoteName)
+					pushEmote(label, idVal)
+				end
+			else
+				pushEmote(emoteName, idList)
 			end
 		end
 	end
-	return nil
+
+	local okEq, equippedList = pcall(function()
+		return descObj:GetEquippedEmotes()
+	end)
+	if okEq and type(equippedList) == "table" and type(emotesMap) == "table" then
+		for _, item in ipairs(equippedList) do
+			if type(item) == "table" and item.Name and type(emotesMap[item.Name]) == "table" then
+				local eName = tostring(item.Name)
+				for idx, idVal in ipairs(emotesMap[item.Name]) do
+					local label = (#emotesMap[item.Name] > 1) and (eName .. " #" .. tostring(idx)) or eName
+					pushEmote(label, idVal)
+				end
+			end
+		end
+	end
 end
+
+local function detectarMisEmotesDeCuenta(forceRefresh)
+	if UserEmotesFetched and not forceRefresh then
+		return
+	end
+
+	local collected = {}
+	local seen = {}
+
+	local okProfileDesc, profileDesc = pcall(function()
+		return Players:GetHumanoidDescriptionFromUserIdAsync(LocalPlayer.UserId)
+	end)
+	if okProfileDesc and profileDesc then
+		extraerEmotesDesdeDescription(profileDesc, collected, seen, "Mi Perfil")
+	end
+
+	local char = LocalPlayer.Character
+	local hum = cachedMyHum or (char and char:FindFirstChildOfClass("Humanoid"))
+	if hum then
+		local okApplied, appliedDesc = pcall(function()
+			return hum:GetAppliedDescription()
+		end)
+		if okApplied and appliedDesc then
+			extraerEmotesDesdeDescription(appliedDesc, collected, seen, "Mi Avatar")
+		end
+	end
+
+	UserEmoteEntries = collected
+	UserEmotesFetched = true
+end
+
+local function recolectarEntradasAnimacion()
+	local entries = {}
+	local seen = {}
+
+	local function addEntry(name, rawId, isEmote, sourceTag)
+		local animId = normalizarAnimId(rawId)
+		if not animId then return end
+		local cleanName = tostring(name or "Animación")
+		local key = (isEmote and "E:" or "A:") .. animId .. ":" .. cleanName:lower()
+		if seen[key] then return end
+		seen[key] = true
+		table.insert(entries, {
+			name = cleanName,
+			animId = animId,
+			isEmote = isEmote and true or false,
+			source = sourceTag or "Juego",
+		})
+	end
+
+	for _, em in ipairs(UserEmoteEntries) do
+		addEntry(em.name, em.animId, true, em.source or "Mi Cuenta")
+	end
+
+	local char = LocalPlayer.Character
+	if char then
+		local animateScript = char:FindFirstChild("Animate")
+		if animateScript then
+			for _, desc in ipairs(animateScript:GetDescendants()) do
+				if desc:IsA("Animation") then
+					local parentName = desc.Parent and desc.Parent.Name or ""
+					local isEmote = (parentName:lower():find("emote", 1, true) ~= nil)
+						or (desc.Parent and desc.Parent.Parent and desc.Parent.Parent.Name:lower():find("emote", 1, true) ~= nil)
+					local label = desc.Name
+					if parentName ~= "" and parentName ~= desc.Name then
+						label = parentName .. " (" .. desc.Name .. ")"
+					end
+					addEntry(label, desc.AnimationId, isEmote, "Animate")
+				end
+			end
+		end
+
+		for _, desc in ipairs(char:GetDescendants()) do
+			if desc:IsA("Animation") and not (animateScript and desc:IsDescendantOf(animateScript)) then
+				local isEmote = desc.Name:lower():find("emote", 1, true) ~= nil
+				addEntry(desc.Name, desc.AnimationId, isEmote, "Avatar")
+			end
+		end
+
+		local hum = cachedMyHum or char:FindFirstChildOfClass("Humanoid")
+		if hum then
+			local okDesc, descObj = pcall(function()
+				return hum:GetAppliedDescription()
+			end)
+			if okDesc and descObj then
+				extraerEmotesDesdeDescription(descObj, entries, seen, "Mis Emotes")
+				local descProps = {
+					{"WalkAnim", false},
+					{"RunAnim", false},
+					{"JumpAnim", false},
+					{"FallAnim", false},
+					{"ClimbAnim", false},
+					{"SwimAnim", false},
+					{"IdleAnimation", false},
+				}
+				for _, pair in ipairs(descProps) do
+					local okVal, val = pcall(function()
+						return descObj[pair[1]]
+					end)
+					if okVal and val then
+						addEntry(pair[1], val, pair[2], "Avatar")
+					end
+				end
+			end
+		end
+	end
+
+	for _, container in ipairs({LocalPlayer:FindFirstChild("PlayerGui"), LocalPlayer:FindFirstChild("PlayerScripts"), RS}) do
+		if container then
+			for _, desc in ipairs(container:GetDescendants()) do
+				if desc:IsA("Animation") then
+					local isEmote = desc.Name:lower():find("emote", 1, true) ~= nil
+						or (desc.Parent and desc.Parent.Name:lower():find("emote", 1, true) ~= nil)
+					addEntry(desc.Name, desc.AnimationId, isEmote, container.Name)
+				end
+			end
+		end
+	end
+
+	table.sort(entries, function(a, b)
+		if a.isEmote ~= b.isEmote then
+			return a.isEmote
+		end
+		return a.name:lower() < b.name:lower()
+	end)
+
+	return entries
+end
+
+local function refreshAnimFilterButtons()
+	local activeCol = Color3.fromRGB(120, 85, 215)
+	local idleCol = Color3.fromRGB(38, 40, 52)
+	FilterAllBtn.BackgroundColor3 = (AnimFilterMode == "ALL") and activeCol or idleCol
+	FilterEmoteBtn.BackgroundColor3 = (AnimFilterMode == "EMOTE") and activeCol or idleCol
+	FilterAnimBtn.BackgroundColor3 = (AnimFilterMode == "ANIM") and activeCol or idleCol
+	AnimLoopToggleBtn.Text = AnimLoopActive and "Bucle: ON" or "Bucle: OFF"
+	AnimLoopToggleBtn.BackgroundColor3 = AnimLoopActive and Color3.fromRGB(45, 185, 95) or Color3.fromRGB(95, 100, 118)
+end
+
+local function rebuildAnimList()
+	for _, child in ipairs(AnimListFrame:GetChildren()) do
+		if child:IsA("TextButton") or child:IsA("TextLabel") then
+			pcall(function() child:Destroy() end)
+		end
+	end
+
+	local allEntries = recolectarEntradasAnimacion()
+	local filtered = {}
+	local q = AnimSearchQuery:lower()
+
+	for _, entry in ipairs(allEntries) do
+		local matchesType = (AnimFilterMode == "ALL")
+			or (AnimFilterMode == "EMOTE" and entry.isEmote)
+			or (AnimFilterMode == "ANIM" and not entry.isEmote)
+		local matchesSearch = (q == "")
+			or entry.name:lower():find(q, 1, true)
+			or entry.source:lower():find(q, 1, true)
+		if matchesType and matchesSearch then
+			table.insert(filtered, entry)
+		end
+	end
+
+	if #filtered == 0 then
+		local emptyLbl = Instance.new("TextLabel")
+		emptyLbl.Size = UDim2.new(1, -8, 0, 38)
+		emptyLbl.BackgroundTransparency = 1
+		emptyLbl.Text = "No se detectaron emotes/animaciones con este filtro.\nUsa 'Detectar Mis Emotes' o escribe un ID arriba."
+		emptyLbl.TextColor3 = Color3.fromRGB(190, 195, 210)
+		emptyLbl.Font = Enum.Font.Gotham
+		emptyLbl.TextSize = 11
+		emptyLbl.ZIndex = 3
+		emptyLbl.Parent = AnimListFrame
+		return
+	end
+
+	for idx, entry in ipairs(filtered) do
+		local rowBtn = Instance.new("TextButton")
+		rowBtn.Size = UDim2.new(1, -4, 0, 30)
+		rowBtn.LayoutOrder = idx
+		local isCurrent = (ActiveAnimEntry and ActiveAnimEntry.animId == entry.animId and ActiveAnimEntry.name == entry.name)
+		rowBtn.BackgroundColor3 = isCurrent and Color3.fromRGB(50, 175, 95) or (entry.isEmote and Color3.fromRGB(58, 42, 86) or Color3.fromRGB(36, 40, 54))
+		rowBtn.TextColor3 = Color3.new(1, 1, 1)
+		local tag = entry.isEmote and "[Emote]" or "[Anim]"
+		rowBtn.Text = tag .. " " .. entry.name .. " (" .. entry.source .. ")"
+		rowBtn.Font = Enum.Font.GothamSemibold
+		rowBtn.TextSize = 11
+		rowBtn.TextXAlignment = Enum.TextXAlignment.Left
+		rowBtn.TextTruncate = Enum.TextTruncate.AtEnd
+		rowBtn.ZIndex = 3
+		rowBtn.Parent = AnimListFrame
+		Instance.new("UICorner", rowBtn).CornerRadius = UDim.new(0, 6)
+
+		rowBtn.MouseButton1Click:Connect(function()
+			reproducirAnimacionEntry(entry)
+			rebuildAnimList()
+		end)
+	end
+end
+
+CustomAnimIdBox.FocusLost:Connect(function(enterPressed)
+	if not enterPressed then return end
+	local norm = normalizarAnimId(CustomAnimIdBox.Text)
+	if norm then
+		reproducirAnimacionEntry({
+			name = "ID " .. norm:gsub("rbxassetid://", ""),
+			animId = norm,
+			isEmote = true,
+			source = "Manual",
+		})
+		rebuildAnimList()
+	end
+end)
+
+AnimSearchBox:GetPropertyChangedSignal("Text"):Connect(function()
+	AnimSearchQuery = AnimSearchBox.Text or ""
+	rebuildAnimList()
+end)
+
+FilterAllBtn.MouseButton1Click:Connect(function()
+	AnimFilterMode = "ALL"
+	refreshAnimFilterButtons()
+	rebuildAnimList()
+end)
+
+FilterEmoteBtn.MouseButton1Click:Connect(function()
+	AnimFilterMode = "EMOTE"
+	refreshAnimFilterButtons()
+	rebuildAnimList()
+end)
+
+FilterAnimBtn.MouseButton1Click:Connect(function()
+	AnimFilterMode = "ANIM"
+	refreshAnimFilterButtons()
+	rebuildAnimList()
+end)
+
+StopAnimBtn.MouseButton1Click:Connect(function()
+	detenerAnimacionActiva()
+	rebuildAnimList()
+end)
+
+AnimLoopToggleBtn.MouseButton1Click:Connect(function()
+	AnimLoopActive = not AnimLoopActive
+	if ActiveAnimTrack then
+		pcall(function()
+			ActiveAnimTrack.Looped = AnimLoopActive
+		end)
+	end
+	refreshAnimFilterButtons()
+end)
+
+ReloadAnimBtn.MouseButton1Click:Connect(function()
+	ReloadAnimBtn.Text = "Buscando..."
+	task.spawn(function()
+		detectarMisEmotesDeCuenta(true)
+		task.defer(function()
+			ReloadAnimBtn.Text = "Detectar Mis Emotes"
+			rebuildAnimList()
+		end)
+	end)
+end)
+
+-- ==========================================
+-- LÓGICA: obito/sit (ANTI-SIT NORMAL) + ANCLA PISO + FLING
+-- ==========================================
+local function refreshObitoButtons()
+	local txt = ObitoSitActive and "obito/sit (Anti-Sit): ON" or "obito/sit (Anti-Sit): OFF"
+	local col = ObitoSitActive and Color3.fromRGB(50, 200, 50) or Color3.fromRGB(200, 50, 50)
+	AnclaObitoBtn.Text = txt
+	AnclaObitoBtn.BackgroundColor3 = col
+	ProtObitoBtn.Text = txt
+	ProtObitoBtn.BackgroundColor3 = col
+end
+
+local function applyTouchState(canTouchVal)
+	for _, part in ipairs(cachedMyParts) do
+		if part and part.Parent and part.CanTouch ~= canTouchVal then
+			part.CanTouch = canTouchVal
+		end
+	end
+end
+
+local function liberarAsientoActual(humanoid)
+	if not humanoid then return end
+	pcall(function()
+		humanoid:SetStateEnabled(Enum.HumanoidStateType.Seated, not ObitoSitActive)
+	end)
+	if ObitoSitActive then
+		humanoid.Sit = false
+		if humanoid.SeatPart then
+			local root = cachedMyRoot
+			if root then
+				root.CFrame = root.CFrame + Vector3.new(0, 2.5, 0)
+			end
+			pcall(function()
+				humanoid.SeatPart:Sit(nil)
+			end)
+		end
+		if humanoid:GetState() == Enum.HumanoidStateType.Seated then
+			pcall(function()
+				humanoid:ChangeState(Enum.HumanoidStateType.Running)
+			end)
+		end
+	end
+end
+
+local function applyPhysics()
+	local char = LocalPlayer.Character
+	local humanoid = cachedMyHum or (char and char:FindFirstChildOfClass("Humanoid"))
+
+	if char and AnchorActive and humanoid then
+		for _, v in ipairs(cachedMyParts) do
+			if v and v.Parent then
+				v.Massless = false
+				v.CustomPhysicalProperties = PhysicalProperties.new(100, 2, 0, 100, 100)
+				v.CanCollide = false
+				v.CanTouch = false
+			end
+		end
+		humanoid.Sit = true
+		humanoid:SetStateEnabled(Enum.HumanoidStateType.Seated, false)
+	elseif humanoid then
+		for _, v in ipairs(cachedMyParts) do
+			if v and v.Parent then
+				v.CustomPhysicalProperties = PhysicalProperties.new(1, 0.7, 0, 1, 1)
+				if not NoclipActive and not AnchorActive then
+					v.CanCollide = true
+				end
+			end
+		end
+		applyTouchState(TouchActive)
+		if ObitoSitActive then
+			liberarAsientoActual(humanoid)
+			if cachedMyRoot then
+				cachedMyRoot.AssemblyAngularVelocity = Vector3.zero
+			end
+		else
+			humanoid.Sit = false
+			humanoid:SetStateEnabled(Enum.HumanoidStateType.Seated, true)
+		end
+	end
+end
+
+local function refreshAllProtBtn()
+	AllProtBtn.Text = AllProtActive and "Todo: ON" or "Todo: OFF"
+	AllProtBtn.BackgroundColor3 = AllProtActive and Color3.fromRGB(50, 200, 50) or Color3.fromRGB(115, 75, 210)
+end
+
+local function updateProtLoop()
+	local needsLoop = NoclipActive or WalkFlingActive or AntiFlingActive or ObitoSitActive or AllProtActive or (not TouchActive)
+	if needsLoop then
+		if not ProtConn then
+			ProtConn = RunService.Heartbeat:Connect(function()
+				local char = LocalPlayer.Character
+				if not char then return end
+
+				if cachedMyRoot and not FlingActive and not FlyActive and not VFlyActive then
+					local posY = cachedMyRoot.Position.Y
+					local velY = cachedMyRoot.AssemblyLinearVelocity.Y
+					local voidLimit = Workspace.FallenPartsDestroyHeight + 10
+					if posY < voidLimit or velY < -350 then
+						cachedMyRoot.AssemblyLinearVelocity = Vector3.zero
+						cachedMyRoot.AssemblyAngularVelocity = Vector3.zero
+						if SafeProtCFrame then
+							cachedMyRoot.CFrame = SafeProtCFrame + Vector3.new(0, 3, 0)
+						end
+						return
+					elseif math.abs(velY) < 35 and posY > voidLimit + 40 then
+						SafeProtCFrame = cachedMyRoot.CFrame
+					end
+				end
+
+				if lastTouchApplied ~= TouchActive then
+					applyTouchState(TouchActive)
+					lastTouchApplied = TouchActive
+				end
+
+				if NoclipActive then
+					for _, part in ipairs(cachedMyParts) do
+						if part and part.Parent and part.CanCollide then
+							part.CanCollide = false
+						end
+					end
+				end
+
+				if ObitoSitActive and cachedMyHum then
+					if cachedMyHum.Sit or cachedMyHum.SeatPart ~= nil then
+						liberarAsientoActual(cachedMyHum)
+					end
+				end
+
+				if WalkFlingActive and not FlingActive and cachedMyRoot then
+					if AllProtActive then
+						cachedMyRoot.AssemblyAngularVelocity = Vector3.zero
+						if cachedMyRoot.AssemblyLinearVelocity.Magnitude > 120 then
+							cachedMyRoot.AssemblyLinearVelocity = Vector3.zero
+						end
+					else
+						local vel = cachedMyRoot.AssemblyLinearVelocity
+						local flatSpeed = Vector3.new(vel.X, 0, vel.Z).Magnitude
+						if flatSpeed > 2 and flatSpeed < 120 then
+							cachedMyRoot.AssemblyLinearVelocity = Vector3.new(vel.X * 1.45, math.clamp(vel.Y, -25, 8), vel.Z * 1.45)
+						end
+					end
+				end
+
+				if AntiFlingActive then
+					local now = os.clock()
+					if (now - lastAntiFlingCheck) >= 0.12 then
+						lastAntiFlingCheck = now
+						for _, plr in ipairs(Players:GetPlayers()) do
+							if plr ~= LocalPlayer and plr.Character then
+								for _, part in ipairs(plr.Character:GetChildren()) do
+									if part:IsA("BasePart") then
+										if part.CanCollide then
+											part.CanCollide = false
+										end
+										if part.AssemblyLinearVelocity.Magnitude > 140 then
+											part.AssemblyLinearVelocity = Vector3.zero
+											part.AssemblyAngularVelocity = Vector3.zero
+										end
+									end
+								end
+							end
+						end
+					end
+				end
+			end)
+		end
+	elseif ProtConn then
+		ProtConn:Disconnect()
+		ProtConn = nil
+	end
+end
+
+local function SetObitoSitState(state)
+	ObitoSitActive = state
+	if ObitoSitActive and cachedMyRoot then
+		SafeProtCFrame = cachedMyRoot.CFrame
+		cachedMyRoot.AssemblyAngularVelocity = Vector3.zero
+	end
+	refreshObitoButtons()
+	applyPhysics()
+	updateProtLoop()
+end
+
+AnclaObitoBtn.MouseButton1Click:Connect(function()
+	SetObitoSitState(not ObitoSitActive)
+end)
+
+ProtObitoBtn.MouseButton1Click:Connect(function()
+	SetObitoSitState(not ObitoSitActive)
+end)
 
 NameBox:GetPropertyChangedSignal("Text"):Connect(function()
 	local found = FindPlayer(NameBox.Text)
@@ -627,7 +2088,7 @@ local function SendToVoidAndReset(myChar, myRoot, targetTorso)
 	end
 
 	if myChar then
-		local myHum = myChar:FindFirstChildOfClass("Humanoid")
+		local myHum = cachedMyHum or myChar:FindFirstChildOfClass("Humanoid")
 		if myHum then
 			myHum.Health = 0
 		end
@@ -647,7 +2108,7 @@ FlingBtn.MouseButton1Click:Connect(function()
 		FlingBtn.BackgroundColor3 = Color3.fromRGB(220, 50, 50)
 
 		local char = LocalPlayer.Character
-		local root = char and char:FindFirstChild("HumanoidRootPart")
+		local root = cachedMyRoot or (char and char:FindFirstChild("HumanoidRootPart"))
 		if root then SavedCFrame = root.CFrame end
 
 		task.spawn(function()
@@ -657,7 +2118,7 @@ FlingBtn.MouseButton1Click:Connect(function()
 			while FlingActive do
 				RunService.Heartbeat:Wait()
 				local myChar = LocalPlayer.Character
-				local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
+				local myRoot = cachedMyRoot or (myChar and myChar:FindFirstChild("HumanoidRootPart"))
 				local targetChar = TargetPlayer and TargetPlayer.Character
 				local targetHum = targetChar and targetChar:FindFirstChildOfClass("Humanoid")
 
@@ -675,8 +2136,8 @@ FlingBtn.MouseButton1Click:Connect(function()
 						break
 					end
 
-					for _, part in ipairs(myChar:GetDescendants()) do
-						if part:IsA("BasePart") then
+					for _, part in ipairs(cachedMyParts) do
+						if part and part.Parent and part.CanCollide then
 							part.CanCollide = false
 						end
 					end
@@ -701,7 +2162,7 @@ FlingBtn.MouseButton1Click:Connect(function()
 
 			if not voidTriggered then
 				local myChar = LocalPlayer.Character
-				local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
+				local myRoot = cachedMyRoot or (myChar and myChar:FindFirstChild("HumanoidRootPart"))
 				if myRoot then
 					myRoot.AssemblyLinearVelocity = Vector3.zero
 					myRoot.AssemblyAngularVelocity = Vector3.zero
@@ -718,34 +2179,6 @@ FlingBtn.MouseButton1Click:Connect(function()
 		FlingBtn.BackgroundColor3 = Color3.fromRGB(0, 140, 255)
 	end
 end)
-
-local function applyPhysics()
-	local char = LocalPlayer.Character
-	local humanoid = char and char:FindFirstChildOfClass("Humanoid")
-
-	if char and AnchorActive and humanoid then
-		for _, v in ipairs(char:GetDescendants()) do
-			if v:IsA("BasePart") then
-				v.Massless = false
-				v.CustomPhysicalProperties = PhysicalProperties.new(100, 2, 0, 100, 100)
-				v.CanCollide = false
-				v.CanTouch = false
-			end
-		end
-		humanoid.Sit = true
-		humanoid:SetStateEnabled(Enum.HumanoidStateType.Seated, false)
-	elseif humanoid then
-		if char then
-			for _, v in ipairs(char:GetDescendants()) do
-				if v:IsA("BasePart") then
-					v.CanTouch = true
-				end
-			end
-		end
-		humanoid.Sit = false
-		humanoid:SetStateEnabled(Enum.HumanoidStateType.Seated, true)
-	end
-end
 
 UserInputService.JumpRequest:Connect(function()
 	if AnchorActive then
@@ -766,61 +2199,36 @@ local function SetAnchorState(state)
 
 		NoclipConn = RunService.Stepped:Connect(function()
 			if not AnchorActive then return end
-			local c = LocalPlayer.Character
-			if not c then return end
-
-			for _, part in ipairs(c:GetDescendants()) do
-				if part:IsA("BasePart") then
-					part.CanCollide = false
-					part.CanTouch = false
-				end
-			end
-
-			for _, plr in ipairs(Players:GetPlayers()) do
-				if plr ~= LocalPlayer and plr.Character then
-					for _, part in ipairs(plr.Character:GetDescendants()) do
-						if part:IsA("BasePart") then
-							part.CanCollide = false
-							part.CanTouch = false
-						end
-					end
+			for _, part in ipairs(cachedMyParts) do
+				if part and part.Parent then
+					if part.CanCollide then part.CanCollide = false end
+					if part.CanTouch then part.CanTouch = false end
 				end
 			end
 		end)
 
 		FloorAnchorConn = RunService.Heartbeat:Connect(function()
 			if not AnchorActive or FlingActive then return end
-			local c = LocalPlayer.Character
-			local root = c and c:FindFirstChild("HumanoidRootPart")
-			local hum = c and c:FindFirstChildOfClass("Humanoid")
-
+			local root = cachedMyRoot
+			local hum = cachedMyHum
 			if root and hum then
 				local moveDir = hum.MoveDirection
 				local walkSpeed = hum.WalkSpeed
 				local currentVel = root.AssemblyLinearVelocity
 
-				local floorVelY = -25
+				local floorVelY = -20
 				if IsJumping and currentVel.Y > 0 then
 					floorVelY = math.min(currentVel.Y, hum.JumpPower)
 				end
 
-				local savedVel = Vector3.new(
+				local stableVel = Vector3.new(
 					moveDir.X * walkSpeed,
 					floorVelY,
 					moveDir.Z * walkSpeed
 				)
 
-				root.AssemblyLinearVelocity = savedVel
-				root.Velocity = savedVel + Vector3.new(0, 0.1, 0)
-				root.RotVelocity = Vector3.new(0, 15000, 0)
-				root.AssemblyAngularVelocity = Vector3.new(0, 15000, 0)
-
-				RunService.RenderStepped:Wait()
-				if root and root.Parent and AnchorActive and not FlingActive then
-					root.AssemblyLinearVelocity = savedVel
-					root.RotVelocity = Vector3.zero
-					root.AssemblyAngularVelocity = Vector3.zero
-				end
+				root.AssemblyLinearVelocity = stableVel
+				root.AssemblyAngularVelocity = Vector3.zero
 			end
 		end)
 	else
@@ -830,11 +2238,9 @@ local function SetAnchorState(state)
 		if NoclipConn then NoclipConn:Disconnect() NoclipConn = nil end
 		if FloorAnchorConn then FloorAnchorConn:Disconnect() FloorAnchorConn = nil end
 
-		local c = LocalPlayer.Character
-		local root = c and c:FindFirstChild("HumanoidRootPart")
+		local root = cachedMyRoot
 		if root then
-			root.Velocity = Vector3.zero
-			root.RotVelocity = Vector3.zero
+			root.AssemblyLinearVelocity = Vector3.zero
 			root.AssemblyAngularVelocity = Vector3.zero
 		end
 
@@ -847,7 +2253,455 @@ AnchorBtn.MouseButton1Click:Connect(function()
 end)
 
 -- ==========================================
--- BOTONES ANTI-REGALOS (SIMPLE + v4)
+-- LÓGICA VUELOS (VFLY + FLY + VELOCIDAD)
+-- ==========================================
+local function limpiarVuelo()
+	if FlyConn then FlyConn:Disconnect() FlyConn = nil end
+	if FlightBV then FlightBV:Destroy() FlightBV = nil end
+	if FlightBG then FlightBG:Destroy() FlightBG = nil end
+	local hum = cachedMyHum
+	local root = cachedMyRoot
+	if hum then
+		hum.PlatformStand = false
+	end
+	if root then
+		root.AssemblyLinearVelocity = Vector3.zero
+	end
+end
+
+local function leerEntradaVuelo(modo, h, cam)
+	local forwardVec = cam.CFrame.LookVector
+	local rightVec = cam.CFrame.RightVector
+
+	if modo == "fly" then
+		forwardVec = Vector3.new(forwardVec.X, 0, forwardVec.Z)
+		if forwardVec.Magnitude > 0 then forwardVec = forwardVec.Unit end
+		rightVec = Vector3.new(rightVec.X, 0, rightVec.Z)
+		if rightVec.Magnitude > 0 then rightVec = rightVec.Unit end
+	end
+
+	local moveDir = Vector3.zero
+
+	if not UserInputService:GetFocusedTextBox() then
+		if UserInputService:IsKeyDown(Enum.KeyCode.W) or UserInputService:IsKeyDown(Enum.KeyCode.Up) then
+			moveDir += forwardVec
+		end
+		if UserInputService:IsKeyDown(Enum.KeyCode.S) or UserInputService:IsKeyDown(Enum.KeyCode.Down) then
+			moveDir -= forwardVec
+		end
+		if UserInputService:IsKeyDown(Enum.KeyCode.D) or UserInputService:IsKeyDown(Enum.KeyCode.Right) then
+			moveDir += rightVec
+		end
+		if UserInputService:IsKeyDown(Enum.KeyCode.A) or UserInputService:IsKeyDown(Enum.KeyCode.Left) then
+			moveDir -= rightVec
+		end
+	end
+
+	if moveDir.Magnitude < 0.05 and h and h.MoveDirection.Magnitude > 0.05 then
+		local md = h.MoveDirection
+		local rawFwd = cam.CFrame.LookVector
+		local rawRgt = cam.CFrame.RightVector
+		if modo == "fly" then
+			rawFwd = Vector3.new(rawFwd.X, 0, rawFwd.Z)
+			if rawFwd.Magnitude > 0 then rawFwd = rawFwd.Unit end
+			rawRgt = Vector3.new(rawRgt.X, 0, rawRgt.Z)
+			if rawRgt.Magnitude > 0 then rawRgt = rawRgt.Unit end
+		end
+		moveDir = (rawFwd * (-md.Z)) + (rawRgt * md.X)
+	end
+
+	local vel = Vector3.zero
+	if moveDir.Magnitude > 0.01 then
+		vel = moveDir.Unit * FlightSpeed
+	end
+
+	if not UserInputService:GetFocusedTextBox() then
+		if UserInputService:IsKeyDown(Enum.KeyCode.Space) then
+			vel += Vector3.new(0, FlightSpeed * 0.75, 0)
+		elseif UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) or UserInputService:IsKeyDown(Enum.KeyCode.E) then
+			vel -= Vector3.new(0, FlightSpeed * 0.75, 0)
+		end
+	end
+
+	return vel
+end
+
+local function iniciarVuelo(modo)
+	limpiarVuelo()
+	local char = LocalPlayer.Character
+	local root = cachedMyRoot or (char and char:FindFirstChild("HumanoidRootPart"))
+	local hum = cachedMyHum or (char and char:FindFirstChildOfClass("Humanoid"))
+	if not (root and hum) then return end
+
+	if modo == "vfly" then
+		hum.PlatformStand = true
+	else
+		hum.PlatformStand = false
+	end
+
+	FlightBV = Instance.new("BodyVelocity")
+	FlightBV.MaxForce = Vector3.new(1e7, 1e7, 1e7)
+	FlightBV.P = 1250
+	FlightBV.Velocity = Vector3.zero
+	FlightBV.Parent = root
+
+	FlightBG = Instance.new("BodyGyro")
+	FlightBG.MaxTorque = Vector3.new(1e7, 1e7, 1e7)
+	FlightBG.P = 3500
+	FlightBG.D = 120
+	FlightBG.Parent = root
+
+	FlyConn = RunService.RenderStepped:Connect(function()
+		if not (FlyActive or VFlyActive) then
+			limpiarVuelo()
+			return
+		end
+		local c = LocalPlayer.Character
+		local r = cachedMyRoot or (c and c:FindFirstChild("HumanoidRootPart"))
+		local h = cachedMyHum or (c and c:FindFirstChildOfClass("Humanoid"))
+		local cam = Workspace.CurrentCamera
+		if not (r and h and cam and FlightBV and FlightBG) then return end
+
+		if modo == "vfly" and not h.PlatformStand then
+			h.PlatformStand = true
+		elseif modo == "fly" and h.PlatformStand then
+			h.PlatformStand = false
+		end
+
+		FlightBG.CFrame = cam.CFrame
+		local moveVel = leerEntradaVuelo(modo, h, cam)
+		FlightBV.Velocity = moveVel
+		r.AssemblyLinearVelocity = moveVel
+		r.AssemblyAngularVelocity = Vector3.zero
+	end)
+end
+
+local function refreshFlightButtons()
+	VFlyBtn.Text = VFlyActive and "VFly: ON" or "VFly: OFF"
+	VFlyBtn.BackgroundColor3 = VFlyActive and Color3.fromRGB(50, 200, 50) or Color3.fromRGB(60, 120, 220)
+	FlyBtn.Text = FlyActive and "Fly: ON" or "Fly: OFF"
+	FlyBtn.BackgroundColor3 = FlyActive and Color3.fromRGB(50, 200, 50) or Color3.fromRGB(60, 120, 220)
+	SpeedLabel.Text = "Velocidad VFly/Fly: " .. tostring(FlightSpeed)
+end
+
+VFlyBtn.MouseButton1Click:Connect(function()
+	VFlyActive = not VFlyActive
+	if VFlyActive then
+		FlyActive = false
+		iniciarVuelo("vfly")
+	elseif not FlyActive then
+		limpiarVuelo()
+	end
+	refreshFlightButtons()
+end)
+
+FlyBtn.MouseButton1Click:Connect(function()
+	FlyActive = not FlyActive
+	if FlyActive then
+		VFlyActive = false
+		iniciarVuelo("fly")
+	elseif not VFlyActive then
+		limpiarVuelo()
+	end
+	refreshFlightButtons()
+end)
+
+SpeedUpBtn.MouseButton1Click:Connect(function()
+	FlightSpeed = math.min(350, FlightSpeed + 15)
+	refreshFlightButtons()
+end)
+
+SpeedDownBtn.MouseButton1Click:Connect(function()
+	FlightSpeed = math.max(10, FlightSpeed - 15)
+	refreshFlightButtons()
+end)
+
+-- ==========================================
+-- LÓGICA PROTECCIÓN ULTRA-LIGERA
+-- ==========================================
+local function syncProtButtons()
+	NoclipBtn.Text = NoclipActive and "Noclip: ON" or "Noclip: OFF"
+	NoclipBtn.BackgroundColor3 = NoclipActive and Color3.fromRGB(50, 200, 50) or Color3.fromRGB(200, 50, 50)
+
+	WalkFlingBtn.Text = WalkFlingActive and "WalkFling: ON" or "WalkFling: OFF"
+	WalkFlingBtn.BackgroundColor3 = WalkFlingActive and Color3.fromRGB(50, 200, 50) or Color3.fromRGB(200, 50, 50)
+
+	AntiFlingBtn.Text = AntiFlingActive and "AntiFling: ON" or "AntiFling: OFF"
+	AntiFlingBtn.BackgroundColor3 = AntiFlingActive and Color3.fromRGB(50, 200, 50) or Color3.fromRGB(200, 50, 50)
+
+	TouchBtn.Text = TouchActive and "Touch: ON" or "Touch: OFF"
+	TouchBtn.BackgroundColor3 = TouchActive and Color3.fromRGB(50, 185, 85) or Color3.fromRGB(200, 50, 50)
+
+	refreshObitoButtons()
+	refreshAllProtBtn()
+end
+
+NoclipBtn.MouseButton1Click:Connect(function()
+	NoclipActive = not NoclipActive
+	if not NoclipActive then AllProtActive = false end
+	syncProtButtons()
+	updateProtLoop()
+end)
+
+WalkFlingBtn.MouseButton1Click:Connect(function()
+	WalkFlingActive = not WalkFlingActive
+	if not WalkFlingActive then AllProtActive = false end
+	syncProtButtons()
+	updateProtLoop()
+end)
+
+AntiFlingBtn.MouseButton1Click:Connect(function()
+	AntiFlingActive = not AntiFlingActive
+	if not AntiFlingActive then AllProtActive = false end
+	syncProtButtons()
+	updateProtLoop()
+end)
+
+TouchBtn.MouseButton1Click:Connect(function()
+	TouchActive = not TouchActive
+	lastTouchApplied = nil
+	applyTouchState(TouchActive)
+	syncProtButtons()
+	updateProtLoop()
+end)
+
+AllProtBtn.MouseButton1Click:Connect(function()
+	AllProtActive = not AllProtActive
+	if AllProtActive then
+		if cachedMyRoot then
+			SafeProtCFrame = cachedMyRoot.CFrame
+			cachedMyRoot.AssemblyLinearVelocity = Vector3.zero
+			cachedMyRoot.AssemblyAngularVelocity = Vector3.zero
+		end
+		NoclipActive = true
+		WalkFlingActive = true
+		AntiFlingActive = true
+		TouchActive = true
+		ObitoSitActive = true
+	else
+		NoclipActive = false
+		WalkFlingActive = false
+		AntiFlingActive = false
+		TouchActive = true
+		ObitoSitActive = false
+		if cachedMyRoot then
+			cachedMyRoot.AssemblyLinearVelocity = Vector3.zero
+			cachedMyRoot.AssemblyAngularVelocity = Vector3.zero
+		end
+	end
+	lastTouchApplied = nil
+	applyPhysics()
+	syncProtButtons()
+	updateProtLoop()
+end)
+
+-- ==========================================
+-- LÓGICA BRING PARTS
+-- ==========================================
+local CHAR_PART_NAMES = {
+	Torso = true,
+	UpperTorso = true,
+	LowerTorso = true,
+	Head = true,
+	["Right Arm"] = true,
+	["Left Arm"] = true,
+	["Right Leg"] = true,
+	["Left Leg"] = true,
+	RightUpperArm = true,
+	RightLowerArm = true,
+	RightHand = true,
+	LeftUpperArm = true,
+	LeftLowerArm = true,
+	LeftHand = true,
+	RightUpperLeg = true,
+	RightLowerLeg = true,
+	RightFoot = true,
+	LeftUpperLeg = true,
+	LeftLowerLeg = true,
+	LeftFoot = true,
+	HumanoidRootPart = true,
+}
+
+local function esParteDeAlgunJugador(part)
+	if CHAR_PART_NAMES[part.Name] then
+		return true
+	end
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr.Character and part:IsDescendantOf(plr.Character) then
+			return true
+		end
+	end
+	return false
+end
+
+local function reclamarSimulationRadius()
+	pcall(function()
+		LocalPlayer.MaximumSimulationRadius = math.huge
+		LocalPlayer.SimulationRadius = math.huge
+	end)
+end
+
+local function escanearUnanchored()
+	local list = {}
+	for _, part in ipairs(Workspace:GetDescendants()) do
+		if part:IsA("BasePart") and not part.Anchored and not esParteDeAlgunJugador(part) then
+			if not (Workspace.CurrentCamera and part:IsDescendantOf(Workspace.CurrentCamera)) then
+				table.insert(list, part)
+				if #list >= MAX_ORBIT_PARTS then
+					break
+				end
+			end
+		end
+	end
+	cachedUnanchoredParts = list
+end
+
+local function limpiarBodyPositions()
+	for _, part in ipairs(Workspace:GetDescendants()) do
+		if part:IsA("BasePart") then
+			for _, name in ipairs({"BodyPosition", "BodyGyro", "BodyForce", "BodyThrust"}) do
+				local obj = part:FindFirstChild(name)
+				if obj then
+					pcall(function() obj:Destroy() end)
+				end
+			end
+		end
+	end
+end
+
+local function obtenerCentroTorso(targetPlr)
+	local tChar = targetPlr and targetPlr.Character
+	if not tChar then return nil end
+	return tChar:FindFirstChild("UpperTorso")
+		or tChar:FindFirstChild("Torso")
+		or tChar:FindFirstChild("HumanoidRootPart")
+		or tChar:FindFirstChild("Head")
+		or tChar:FindFirstChildWhichIsA("BasePart")
+end
+
+local function detenerBring()
+	BringActive = false
+	cachedUnanchoredParts = {}
+	if BringConn then
+		BringConn:Disconnect()
+		BringConn = nil
+	end
+	BringBtn.Text = "BRING: OFF"
+	BringBtn.BackgroundColor3 = Color3.fromRGB(0, 140, 255)
+end
+
+local function stepBringOrbit(dt)
+	if not BringActive then return end
+	if not (BringTargetPlayer and BringTargetPlayer.Parent) then
+		detenerBring()
+		return
+	end
+
+	local torsoPart = obtenerCentroTorso(BringTargetPlayer)
+	if not torsoPart then return end
+
+	local now = os.clock()
+	if (now - lastRadiusClaim) >= 0.25 then
+		lastRadiusClaim = now
+		reclamarSimulationRadius()
+	end
+
+	if (now - lastPartScan) >= 0.75 then
+		lastPartScan = now
+		escanearUnanchored()
+	end
+
+	orbitAngle = (orbitAngle + (dt * 11)) % (math.pi * 2)
+	local total = #cachedUnanchoredParts
+	if total == 0 then return end
+
+	local centerPos = torsoPart.Position
+
+	for idx, part in ipairs(cachedUnanchoredParts) do
+		if part and part.Parent and not part.Anchored then
+			local angle = orbitAngle + ((idx - 1) / total) * (math.pi * 2)
+			local radius = BRING_ORBIT_RADIUS + ((idx % 3) * 1.8)
+			local ox = math.cos(angle) * radius
+			local oz = math.sin(angle) * radius
+			local oy = math.sin(angle * 2) * 1.2
+			local orbitPos = centerPos + Vector3.new(ox, oy, oz)
+
+			part.CanCollide = false
+			part.AssemblyLinearVelocity = Vector3.zero
+			part.AssemblyAngularVelocity = Vector3.zero
+			part.CFrame = CFrame.lookAt(orbitPos, centerPos)
+
+			if BringHoldActive then
+				local bp = part:FindFirstChild("BodyPosition")
+				if not bp then
+					bp = Instance.new("BodyPosition")
+					bp.Name = "BodyPosition"
+					bp.MaxForce = Vector3.new(math.huge, math.huge, math.huge)
+					bp.P = 1e6
+					bp.Parent = part
+				end
+				bp.Position = orbitPos
+			end
+		end
+	end
+end
+
+BringNameBox:GetPropertyChangedSignal("Text"):Connect(function()
+	local found = FindPlayer(BringNameBox.Text)
+	BringTargetPlayer = found
+	cachedUnanchoredParts = {}
+	lastPartScan = 0
+	if found then
+		BringDetectedLabel.Text = "Jugador: " .. found.DisplayName .. " (@" .. found.Name .. ")"
+		BringDetectedLabel.TextColor3 = Color3.fromRGB(100, 255, 120)
+	else
+		BringDetectedLabel.Text = "Jugador: Ninguno"
+		BringDetectedLabel.TextColor3 = Color3.fromRGB(255, 100, 100)
+	end
+end)
+
+BringBtn.MouseButton1Click:Connect(function()
+	if BringActive then
+		detenerBring()
+		return
+	end
+
+	if not BringTargetPlayer then
+		BringDetectedLabel.Text = "¡Escribe las primeras letras de un jugador!"
+		return
+	end
+
+	BringActive = true
+	BringBtn.Text = "BRING: ON"
+	BringBtn.BackgroundColor3 = Color3.fromRGB(50, 200, 50)
+	lastPartScan = 0
+	lastRadiusClaim = 0
+	reclamarSimulationRadius()
+
+	if BringConn then BringConn:Disconnect() end
+	BringConn = RunService.Heartbeat:Connect(stepBringOrbit)
+end)
+
+BringHoldBtn.MouseButton1Click:Connect(function()
+	BringHoldActive = not BringHoldActive
+	if BringHoldActive then
+		BringHoldBtn.Text = "Fijar BP: ON"
+		BringHoldBtn.BackgroundColor3 = Color3.fromRGB(50, 200, 50)
+	else
+		BringHoldBtn.Text = "Fijar BP: OFF"
+		BringHoldBtn.BackgroundColor3 = Color3.fromRGB(115, 75, 210)
+	end
+end)
+
+ClearBpBtn.MouseButton1Click:Connect(function()
+	BringHoldActive = false
+	BringHoldBtn.Text = "Fijar BP: OFF"
+	BringHoldBtn.BackgroundColor3 = Color3.fromRGB(115, 75, 210)
+	limpiarBodyPositions()
+end)
+
+-- ==========================================
+-- BOTONES ANTI-REGALOS
 -- ==========================================
 local function refreshAntiStatus()
 	local sTxt = simpleActivo and "SIMPLE: ON" or "SIMPLE: OFF"
@@ -878,30 +2732,224 @@ btnOffV4.MouseButton1Click:Connect(function()
 	refreshAntiStatus()
 end)
 
+local backpackRef = LocalPlayer:FindFirstChildOfClass("Backpack")
+if backpackRef then
+	backpackRef.ChildAdded:Connect(function(child)
+		if simpleActivo and child:IsA("Tool") then
+			task.wait(0.01)
+			pcall(function() child:Destroy() end)
+		end
+	end)
+end
+
+RunService.Heartbeat:Connect(function()
+	destruirRegalosSimple()
+end)
+
+-- ==========================================
+-- CONTROLES DE VENTANA, MINIMIZAR Y RESPAWN
+-- ==========================================
+MiniBtn.MouseButton1Click:Connect(function()
+	setMinimizedState(true)
+end)
+
 HideBtn.MouseButton1Click:Connect(function()
-	MainFrame.Visible = false
+	setMinimizedState(true)
 end)
 
 UserInputService.InputBegan:Connect(function(input, gameProcessed)
 	if not gameProcessed and input.KeyCode == Enum.KeyCode.L then
-		MainFrame.Visible = not MainFrame.Visible
+		setMinimizedState(MainFrame.Visible)
 	end
 end)
 
-LocalPlayer.CharacterAdded:Connect(function()
+LocalPlayer.CharacterAdded:Connect(function(char)
+	refreshMyCharCache(char)
+	lastTouchApplied = nil
+	ActiveAnimTrack = nil
 	task.wait(1)
-	if AnchorActive then
+	if RunJumpActive then
+		setRunJumpActive(true)
+	end
+	if AnchorActive or ObitoSitActive then
 		applyPhysics()
+	elseif not TouchActive then
+		applyTouchState(false)
+	end
+	if VFlyActive then
+		iniciarVuelo("vfly")
+	elseif FlyActive then
+		iniciarVuelo("fly")
+	end
+	updateProtLoop()
+	rebuildAnimList()
+	if ActiveAnimEntry and AnimLoopActive then
+		reproducirAnimacionEntry(ActiveAnimEntry)
+		rebuildAnimList()
 	end
 end)
 
 CloseBtn.MouseButton1Click:Connect(function()
 	FlingActive = false
+	setRunJumpActive(false)
+	detenerAnimacionActiva()
+	detenerBring()
+	limpiarBodyPositions()
+	VFlyActive = false
+	FlyActive = false
+	NoclipActive = false
+	WalkFlingActive = false
+	AntiFlingActive = false
+	AllProtActive = false
+	ObitoSitActive = false
+	if ProtConn then ProtConn:Disconnect() ProtConn = nil end
+	limpiarVuelo()
 	SetAnchorState(false)
 	desactivarAntiRegaloV4()
 	simpleActivo = false
-	ScreenGui:Destroy()
+	pcall(function() ScreenGui:Destroy() end)
 end)
 
 ScreenGui.Parent = ParentGui
-print("✅ Scrips de Orlin — Panel Unificado cargado.")
+
+-- ==========================================
+-- INTRO ANIMADA ESTILO OBITO
+-- ==========================================
+task.spawn(function()
+	local introParent = ParentGui or LocalPlayer:FindFirstChildOfClass("PlayerGui")
+	if not introParent then
+		if MainFrame and MainFrame.Parent then
+			MainFrame.Visible = true
+		end
+		return
+	end
+
+	local IntroGui = Instance.new("ScreenGui")
+	IntroGui.Name = "OrlinObitoIntro"
+	IntroGui.IgnoreGuiInset = true
+	IntroGui.ResetOnSpawn = false
+	pcall(function() IntroGui.DisplayOrder = 9999 end)
+	IntroGui.Parent = introParent
+
+	local Fondo = Instance.new("Frame")
+	Fondo.Size = UDim2.fromScale(1, 1)
+	Fondo.BackgroundColor3 = Color3.fromRGB(5, 0, 0)
+	Fondo.BorderSizePixel = 0
+	Fondo.Parent = IntroGui
+
+	local Eye = Instance.new("Frame")
+	Eye.Size = UDim2.fromOffset(20, 20)
+	Eye.Position = UDim2.fromScale(0.5, 0.42)
+	Eye.AnchorPoint = Vector2.new(0.5, 0.5)
+	Eye.BackgroundColor3 = Color3.fromRGB(180, 0, 0)
+	Eye.BorderSizePixel = 0
+	Eye.Parent = Fondo
+	Instance.new("UICorner", Eye).CornerRadius = UDim.new(1, 0)
+
+	local Ring = Instance.new("UIStroke")
+	Ring.Color = Color3.fromRGB(255, 40, 40)
+	Ring.Thickness = 4
+	Ring.Parent = Eye
+
+	local Title = Instance.new("TextLabel")
+	Title.Size = UDim2.new(1, 0, 0, 65)
+	Title.Position = UDim2.fromScale(0.5, 0.65)
+	Title.AnchorPoint = Vector2.new(0.5, 0.5)
+	Title.BackgroundTransparency = 1
+	Title.Text = "OBITO"
+	Title.TextColor3 = Color3.fromRGB(220, 0, 0)
+	Title.TextTransparency = 1
+	Title.Font = Enum.Font.GothamBlack
+	Title.TextScaled = true
+	Title.Parent = Fondo
+
+	local SubTitle = Instance.new("TextLabel")
+	SubTitle.Size = UDim2.new(1, 0, 0, 30)
+	SubTitle.Position = UDim2.fromScale(0.5, 0.73)
+	SubTitle.AnchorPoint = Vector2.new(0.5, 0.5)
+	SubTitle.BackgroundTransparency = 1
+	SubTitle.Text = "SCRIPS DE ORLIN"
+	SubTitle.TextColor3 = Color3.fromRGB(220, 180, 180)
+	SubTitle.TextTransparency = 1
+	SubTitle.Font = Enum.Font.GothamBold
+	SubTitle.TextScaled = true
+	SubTitle.Parent = Fondo
+
+	TweenService:Create(Eye, TweenInfo.new(1.1, Enum.EasingStyle.Back), {
+		Size = UDim2.fromOffset(145, 145)
+	}):Play()
+
+	task.wait(0.8)
+
+	TweenService:Create(Title, TweenInfo.new(0.8), {
+		TextTransparency = 0
+	}):Play()
+
+	TweenService:Create(SubTitle, TweenInfo.new(1), {
+		TextTransparency = 0
+	}):Play()
+
+	task.wait(2.5)
+
+	TweenService:Create(Fondo, TweenInfo.new(0.8), {
+		BackgroundTransparency = 1
+	}):Play()
+
+	TweenService:Create(Eye, TweenInfo.new(0.8), {
+		BackgroundTransparency = 1
+	}):Play()
+
+	TweenService:Create(Ring, TweenInfo.new(0.8), {
+		Transparency = 1
+	}):Play()
+
+	TweenService:Create(Title, TweenInfo.new(0.8), {
+		TextTransparency = 1
+	}):Play()
+
+	TweenService:Create(SubTitle, TweenInfo.new(0.8), {
+		TextTransparency = 1
+	}):Play()
+
+	task.wait(0.9)
+	pcall(function()
+		IntroGui:Destroy()
+	end)
+	if MainFrame and MainFrame.Parent then
+		MainFrame.Visible = true
+	end
+end)
+-- FIN DE LA INTRO
+
+-- Carga asíncrona no bloqueante de fondo y emotes
+task.spawn(function()
+	if game.HttpGet and writefile and getcustomasset then
+		local okReq, data = pcall(function()
+			return game:HttpGet(URL_FONDO)
+		end)
+		if okReq and type(data) == "string" and #data > 0 then
+			local okSave = pcall(function()
+				writefile(ARCHIVO_FONDO, data)
+			end)
+			if okSave then
+				local okAsset, asset = pcall(function()
+					return getcustomasset(ARCHIVO_FONDO)
+				end)
+				if okAsset and type(asset) == "string" and asset ~= "" then
+					FondoImagen.Image = asset
+					MiniLogoBtn.Image = asset
+					MainFrame.BackgroundTransparency = 0.15
+					MiniLogoBtn.BackgroundTransparency = 0.1
+				end
+			end
+		end
+	end
+end)
+
+task.spawn(function()
+	detectarMisEmotesDeCuenta(false)
+	task.defer(rebuildAnimList)
+end)
+
+rebuildAnimList()
+print("✅ Scrips de Orlin — Menú Izquierdo cargado.")
