@@ -1,0 +1,829 @@
+--============================================================
+-- SCRIPS DE ORLIN — Panel Unificado (Fling/Ancla + Anti-Regalos)
+--============================================================
+local Players = game:GetService("Players")
+local RS = game:GetService("ReplicatedStorage")
+local RF = game:GetService("ReplicatedFirst")
+local Workspace = game:GetService("Workspace")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local CoreGui = game:GetService("CoreGui")
+
+local LocalPlayer = Players.LocalPlayer
+while not LocalPlayer do
+	task.wait()
+	LocalPlayer = Players.LocalPlayer
+end
+
+local WALK, JUMP = 16, 50
+local GUI_NAME = "ScripsDeOrlin_Unificado_TodoEnUno"
+
+local function resolveParentGui()
+	local okHui, hui = pcall(function()
+		return gethui and gethui()
+	end)
+	if okHui and typeof(hui) == "Instance" then
+		return hui
+	end
+	local okCore, core = pcall(function()
+		return CoreGui
+	end)
+	if okCore and typeof(core) == "Instance" then
+		local okTest = pcall(function()
+			local probe = Instance.new("Folder")
+			probe.Name = "_GuiProbe"
+			probe.Parent = core
+			probe:Destroy()
+		end)
+		if okTest then
+			return core
+		end
+	end
+	return LocalPlayer:WaitForChild("PlayerGui")
+end
+
+local ParentGui = resolveParentGui()
+
+for _, container in ipairs({ParentGui, LocalPlayer:FindFirstChild("PlayerGui")}) do
+	if container and container:FindFirstChild(GUI_NAME) then
+		pcall(function()
+			container[GUI_NAME]:Destroy()
+		end)
+	end
+end
+
+-- ==========================================
+-- ESTADO: SCRIPT 1 (FLING MOTO/VACÍO + ANCLA PISO)
+-- ==========================================
+local TargetPlayer = nil
+local FlingActive = false
+local AnchorActive = false
+local SavedCFrame = nil
+local NoclipConn = nil
+local FloorAnchorConn = nil
+local IsJumping = false
+
+-- ==========================================
+-- ESTADO: SCRIPT 2 (ANTI-REGALOS v4 + SIMPLE)
+-- ==========================================
+local KEYWORDS = {"regalo", "gift", "obsequio", "presente", "te da", "elige", "confirmar", "cancelar"}
+local function esRegalo(s)
+	s = (s or ""):lower()
+	for _, k in ipairs(KEYWORDS) do
+		if s:find(k, 1, true) then
+			return true
+		end
+	end
+	return false
+end
+
+local v4Activo = false
+local v4Hb = nil
+local v4Watchers = {}
+local remotesInterceptados = {}
+local simpleActivo = false
+
+local function interceptarRemotes()
+	for _, cont in ipairs({RS, RF}) do
+		for _, d in ipairs(cont:GetDescendants()) do
+			if d:IsA("RemoteEvent") and esRegalo(d.Name) then
+				pcall(function() d.OnClientEvent:Disconnect() end)
+				local conn = d.OnClientEvent:Connect(function(...)
+					if not v4Activo then return end
+					local parent = d.Parent
+					if parent then
+						for _, child in ipairs(parent:GetChildren()) do
+							if child:IsA("RemoteFunction") and esRegalo(child.Name) then
+								child.OnClientInvoke = function(...)
+									return "cancelado"
+								end
+							end
+						end
+					end
+				end)
+				table.insert(remotesInterceptados, {remote = d, conn = conn})
+			elseif d:IsA("RemoteFunction") and esRegalo(d.Name) then
+				d.OnClientInvoke = function(...)
+					if not v4Activo then return nil end
+					return "cancelado"
+				end
+				table.insert(remotesInterceptados, {remote = d})
+			end
+		end
+	end
+end
+
+local function deshelar()
+	local char = LocalPlayer.Character
+	if not char then return end
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	local hrp = char:FindFirstChild("HumanoidRootPart")
+	if hum then
+		if hum.WalkSpeed < 1 then hum.WalkSpeed = WALK end
+		if hum.JumpPower < 1 then hum.JumpPower = JUMP end
+		hum.PlatformStand = false
+	end
+	if hrp then
+		if hrp.Anchored then hrp.Anchored = false end
+		for _, c in ipairs(hrp:GetChildren()) do
+			if c:IsA("Weld") or c:IsA("WeldConstraint") or c:IsA("BodyPosition")
+				or c:IsA("BodyVelocity") or c:IsA("AlignPosition") or c:IsA("LinearVelocity") then
+				c:Destroy()
+			end
+		end
+	end
+end
+
+local function limpiarRegalos()
+	for _, d in ipairs(Workspace:GetDescendants()) do
+		if (d:IsA("BasePart") or d:IsA("Model")) and esRegalo(d.Name) then
+			d:Destroy()
+		end
+	end
+	local char = LocalPlayer.Character
+	if char then
+		for _, d in ipairs(char:GetDescendants()) do
+			if esRegalo(d.Name) then
+				d:Destroy()
+			end
+		end
+	end
+end
+
+local function matarNotif(d)
+	if not (d:IsA("TextLabel") or d:IsA("TextButton") or d:IsA("Frame")) then return end
+	if esRegalo(d.Text or d.Name) then
+		local f = d:FindFirstAncestorOfClass("Frame") or d.Parent
+		if f and f:IsA("Frame") then
+			f:Destroy()
+		end
+	end
+end
+
+local function vigilar()
+	local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+	if pg then
+		table.insert(v4Watchers, pg.DescendantAdded:Connect(function(d)
+			if v4Activo then
+				task.defer(function() pcall(matarNotif, d) end)
+			end
+		end))
+	end
+	table.insert(v4Watchers, Workspace.DescendantAdded:Connect(function(d)
+		if not v4Activo then return end
+		if (d:IsA("BasePart") or d:IsA("Model")) and esRegalo(d.Name) then
+			task.defer(function() pcall(function() d:Destroy() end) end)
+		end
+	end))
+	local char = LocalPlayer.Character
+	if char then
+		table.insert(v4Watchers, char.DescendantAdded:Connect(function(d)
+			if v4Activo and esRegalo(d.Name) then
+				d:Destroy()
+			end
+		end))
+	end
+end
+
+local function activarAntiRegaloV4()
+	if v4Activo then return end
+	v4Activo = true
+	interceptarRemotes()
+	limpiarRegalos()
+	vigilar()
+	if v4Hb then v4Hb:Disconnect() end
+	v4Hb = RunService.Heartbeat:Connect(function()
+		if v4Activo then deshelar() end
+	end)
+end
+
+local function desactivarAntiRegaloV4()
+	if not v4Activo then return end
+	v4Activo = false
+	if v4Hb then v4Hb:Disconnect() v4Hb = nil end
+	for _, c in ipairs(v4Watchers) do c:Disconnect() end
+	v4Watchers = {}
+	for _, r in ipairs(remotesInterceptados) do
+		if r.conn then r.conn:Disconnect() end
+		if r.remote:IsA("RemoteFunction") then r.remote.OnClientInvoke = nil end
+	end
+	remotesInterceptados = {}
+end
+
+local function destruirRegalosSimple()
+	if not simpleActivo then return end
+	local char = LocalPlayer.Character
+	if not char then return end
+	for _, v in ipairs(char:GetChildren()) do
+		if v:IsA("Tool") then v:Destroy() end
+	end
+	local head = char:FindFirstChild("Head")
+	if head then
+		for _, v in ipairs(head:GetChildren()) do
+			if v:IsA("ParticleEmitter") or v:IsA("Sparkles") then v:Destroy() end
+		end
+	end
+	local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
+	if backpack then
+		for _, v in ipairs(backpack:GetChildren()) do
+			if v:IsA("Tool") then v:Destroy() end
+		end
+	end
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	if hum then
+		if hum.WalkSpeed < 16 then hum.WalkSpeed = 16 end
+		if hum.JumpPower < 50 then hum.JumpPower = 50 end
+		if hum.PlatformStand then hum.PlatformStand = false end
+	end
+end
+
+local function vigilarMochila()
+	local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
+	if backpack then
+		backpack.ChildAdded:Connect(function(child)
+			if simpleActivo and child:IsA("Tool") then
+				task.wait(0.01)
+				child:Destroy()
+			end
+		end)
+	end
+end
+
+vigilarMochila()
+LocalPlayer.CharacterAdded:Connect(function(char)
+	char.ChildAdded:Connect(function(child)
+		if simpleActivo and child:IsA("Tool") then
+			task.wait(0.01)
+			child:Destroy()
+		end
+	end)
+	task.wait(1)
+	vigilarMochila()
+end)
+
+RunService.Heartbeat:Connect(function()
+	destruirRegalosSimple()
+end)
+
+-- ==========================================
+-- INTERFAZ EN UN SOLO CUADRO
+-- ==========================================
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name = GUI_NAME
+ScreenGui.ResetOnSpawn = false
+ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+pcall(function() ScreenGui.DisplayOrder = 999 end)
+
+local MainFrame = Instance.new("Frame")
+MainFrame.Name = "MainFrame"
+MainFrame.Size = UDim2.new(0, 500, 0, 355)
+MainFrame.Position = UDim2.new(0.5, -250, 0.5, -177)
+MainFrame.BackgroundColor3 = Color3.fromRGB(26, 27, 34)
+MainFrame.BorderSizePixel = 0
+MainFrame.Active = true
+MainFrame.Parent = ScreenGui
+
+Instance.new("UICorner", MainFrame).CornerRadius = UDim.new(0, 10)
+local stroke = Instance.new("UIStroke", MainFrame)
+stroke.Color = Color3.fromRGB(70, 74, 92)
+
+local TitleLabel = Instance.new("TextLabel")
+TitleLabel.Size = UDim2.new(1, -70, 0, 34)
+TitleLabel.Position = UDim2.new(0, 12, 0, 0)
+TitleLabel.BackgroundTransparency = 1
+TitleLabel.Text = "Scrips de Orlin — Fling / Ancla & Anti-Regalos"
+TitleLabel.TextColor3 = Color3.fromRGB(255, 215, 0)
+TitleLabel.Font = Enum.Font.GothamBold
+TitleLabel.TextSize = 14
+TitleLabel.TextXAlignment = Enum.TextXAlignment.Left
+TitleLabel.Parent = MainFrame
+
+local HideBtn = Instance.new("TextButton")
+HideBtn.Size = UDim2.new(0, 28, 0, 26)
+HideBtn.Position = UDim2.new(1, -64, 0, 4)
+HideBtn.BackgroundColor3 = Color3.fromRGB(70, 72, 86)
+HideBtn.Text = "-"
+HideBtn.TextColor3 = Color3.new(1, 1, 1)
+HideBtn.Font = Enum.Font.GothamBold
+HideBtn.TextSize = 16
+HideBtn.Parent = MainFrame
+Instance.new("UICorner", HideBtn).CornerRadius = UDim.new(0, 6)
+
+local CloseBtn = Instance.new("TextButton")
+CloseBtn.Size = UDim2.new(0, 28, 0, 26)
+CloseBtn.Position = UDim2.new(1, -32, 0, 4)
+CloseBtn.BackgroundColor3 = Color3.fromRGB(190, 50, 50)
+CloseBtn.Text = "X"
+CloseBtn.TextColor3 = Color3.new(1, 1, 1)
+CloseBtn.Font = Enum.Font.GothamBold
+CloseBtn.TextSize = 14
+CloseBtn.Parent = MainFrame
+Instance.new("UICorner", CloseBtn).CornerRadius = UDim.new(0, 6)
+
+-- Mitad superior: Fling (izq) + Ancla Piso (der)
+local TopDivider = Instance.new("Frame")
+TopDivider.Size = UDim2.new(1, -20, 0, 1)
+TopDivider.Position = UDim2.new(0, 10, 0, 36)
+TopDivider.BackgroundColor3 = Color3.fromRGB(60, 62, 76)
+TopDivider.BorderSizePixel = 0
+TopDivider.Parent = MainFrame
+
+local MidVertDivider = Instance.new("Frame")
+MidVertDivider.Size = UDim2.new(0, 1, 0, 165)
+MidVertDivider.Position = UDim2.new(0, 250, 0, 42)
+MidVertDivider.BackgroundColor3 = Color3.fromRGB(60, 62, 76)
+MidVertDivider.BorderSizePixel = 0
+MidVertDivider.Parent = MainFrame
+
+local NameBox = Instance.new("TextBox")
+NameBox.Size = UDim2.new(0, 230, 0, 34)
+NameBox.Position = UDim2.new(0, 12, 0, 44)
+NameBox.BackgroundColor3 = Color3.fromRGB(40, 42, 52)
+NameBox.TextColor3 = Color3.new(1, 1, 1)
+NameBox.PlaceholderText = "Escribe las primeras letras..."
+NameBox.PlaceholderColor3 = Color3.fromRGB(155, 160, 175)
+NameBox.Text = ""
+NameBox.Font = Enum.Font.Gotham
+NameBox.TextSize = 12
+NameBox.ClearTextOnFocus = false
+NameBox.Parent = MainFrame
+Instance.new("UICorner", NameBox).CornerRadius = UDim.new(0, 6)
+
+local DetectedLabel = Instance.new("TextLabel")
+DetectedLabel.Size = UDim2.new(0, 230, 0, 36)
+DetectedLabel.Position = UDim2.new(0, 12, 0, 82)
+DetectedLabel.BackgroundTransparency = 1
+DetectedLabel.Text = "Objetivo: Ninguno"
+DetectedLabel.TextColor3 = Color3.fromRGB(185, 185, 195)
+DetectedLabel.Font = Enum.Font.GothamSemibold
+DetectedLabel.TextSize = 12
+DetectedLabel.TextWrapped = true
+DetectedLabel.Parent = MainFrame
+
+local FlingBtn = Instance.new("TextButton")
+FlingBtn.Size = UDim2.new(0, 230, 0, 40)
+FlingBtn.Position = UDim2.new(0, 12, 0, 156)
+FlingBtn.BackgroundColor3 = Color3.fromRGB(0, 140, 255)
+FlingBtn.TextColor3 = Color3.new(1, 1, 1)
+FlingBtn.Text = "FLING: OFF"
+FlingBtn.Font = Enum.Font.GothamBold
+FlingBtn.TextSize = 13
+FlingBtn.Parent = MainFrame
+Instance.new("UICorner", FlingBtn).CornerRadius = UDim.new(0, 6)
+
+local AnchorTitle = Instance.new("TextLabel")
+AnchorTitle.Size = UDim2.new(0, 226, 0, 24)
+AnchorTitle.Position = UDim2.new(0, 260, 0, 44)
+AnchorTitle.BackgroundTransparency = 1
+AnchorTitle.Text = "Ancla Pegada al Piso"
+AnchorTitle.TextColor3 = Color3.new(1, 1, 1)
+AnchorTitle.Font = Enum.Font.GothamBold
+AnchorTitle.TextSize = 13
+AnchorTitle.Parent = MainFrame
+
+local AnchorDesc = Instance.new("TextLabel")
+AnchorDesc.Size = UDim2.new(0, 226, 0, 74)
+AnchorDesc.Position = UDim2.new(0, 260, 0, 70)
+AnchorDesc.BackgroundTransparency = 1
+AnchorDesc.Text = "• Pegada al suelo (sin elevarse)\n• Fantasma (CanCollide/CanTouch off)\n• WalkFling al caminar junto a otros\n• Física pesada + obito/sit"
+AnchorDesc.TextColor3 = Color3.fromRGB(175, 215, 190)
+AnchorDesc.Font = Enum.Font.Gotham
+AnchorDesc.TextSize = 11
+AnchorDesc.TextXAlignment = Enum.TextXAlignment.Left
+AnchorDesc.TextYAlignment = Enum.TextYAlignment.Top
+AnchorDesc.Parent = MainFrame
+
+local AnchorBtn = Instance.new("TextButton")
+AnchorBtn.Size = UDim2.new(0, 226, 0, 40)
+AnchorBtn.Position = UDim2.new(0, 260, 0, 156)
+AnchorBtn.BackgroundColor3 = Color3.fromRGB(200, 50, 50)
+AnchorBtn.TextColor3 = Color3.new(1, 1, 1)
+AnchorBtn.Text = "ANCLA PISO: OFF"
+AnchorBtn.Font = Enum.Font.GothamBold
+AnchorBtn.TextSize = 13
+AnchorBtn.Parent = MainFrame
+Instance.new("UICorner", AnchorBtn).CornerRadius = UDim.new(0, 6)
+
+-- Separador horizontal inferior: Anti-Regalos (Simple + v4)
+local BottomDivider = Instance.new("Frame")
+BottomDivider.Size = UDim2.new(1, -20, 0, 2)
+BottomDivider.Position = UDim2.new(0, 10, 0, 212)
+BottomDivider.BackgroundColor3 = Color3.fromRGB(75, 78, 95)
+BottomDivider.BorderSizePixel = 0
+BottomDivider.Parent = MainFrame
+
+local AntiTitle = Instance.new("TextLabel")
+AntiTitle.Size = UDim2.new(1, -24, 0, 24)
+AntiTitle.Position = UDim2.new(0, 12, 0, 218)
+AntiTitle.BackgroundTransparency = 1
+AntiTitle.Text = "scrips de orlin_MIAMI & 🎁 ANTI-REGALOS v4"
+AntiTitle.TextColor3 = Color3.fromRGB(255, 215, 0)
+AntiTitle.Font = Enum.Font.GothamBold
+AntiTitle.TextSize = 13
+AntiTitle.Parent = MainFrame
+
+local statusLabel = Instance.new("TextLabel")
+statusLabel.Size = UDim2.new(1, -24, 0, 20)
+statusLabel.Position = UDim2.new(0, 12, 0, 242)
+statusLabel.BackgroundTransparency = 1
+statusLabel.Text = "SIMPLE: OFF  |  PROTECCION v4: OFF"
+statusLabel.TextColor3 = Color3.fromRGB(255, 110, 110)
+statusLabel.Font = Enum.Font.GothamBold
+statusLabel.TextSize = 12
+statusLabel.Parent = MainFrame
+
+local toggleSimpleBtn = Instance.new("TextButton")
+toggleSimpleBtn.Size = UDim2.new(0, 230, 0, 38)
+toggleSimpleBtn.Position = UDim2.new(0, 12, 0, 270)
+toggleSimpleBtn.BackgroundColor3 = Color3.fromRGB(220, 60, 40)
+toggleSimpleBtn.Text = "Anti-Regalo Simple: OFF"
+toggleSimpleBtn.TextColor3 = Color3.new(1, 1, 1)
+toggleSimpleBtn.Font = Enum.Font.GothamBold
+toggleSimpleBtn.TextSize = 12
+toggleSimpleBtn.Parent = MainFrame
+Instance.new("UICorner", toggleSimpleBtn).CornerRadius = UDim.new(0, 6)
+
+local btnOnV4 = Instance.new("TextButton")
+btnOnV4.Size = UDim2.new(0, 110, 0, 38)
+btnOnV4.Position = UDim2.new(0, 260, 0, 270)
+btnOnV4.BackgroundColor3 = Color3.fromRGB(0, 180, 80)
+btnOnV4.Text = "v4: ACTIVAR"
+btnOnV4.TextColor3 = Color3.new(1, 1, 1)
+btnOnV4.Font = Enum.Font.GothamBold
+btnOnV4.TextSize = 12
+btnOnV4.Parent = MainFrame
+Instance.new("UICorner", btnOnV4).CornerRadius = UDim.new(0, 6)
+
+local btnOffV4 = Instance.new("TextButton")
+btnOffV4.Size = UDim2.new(0, 110, 0, 38)
+btnOffV4.Position = UDim2.new(0, 376, 0, 270)
+btnOffV4.BackgroundColor3 = Color3.fromRGB(200, 50, 50)
+btnOffV4.Text = "v4: DESACTIVAR"
+btnOffV4.TextColor3 = Color3.new(1, 1, 1)
+btnOffV4.Font = Enum.Font.GothamBold
+btnOffV4.TextSize = 12
+btnOffV4.Parent = MainFrame
+Instance.new("UICorner", btnOffV4).CornerRadius = UDim.new(0, 6)
+
+-- ==========================================
+-- ARRASTRAR VENTANA (MOUSE Y TÁCTIL)
+-- ==========================================
+do
+	local dragging = false
+	local dragStart, startPos
+
+	local function onDragStart(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			dragStart = input.Position
+			startPos = MainFrame.Position
+		end
+	end
+
+	local function onDragMove(input)
+		if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+			local delta = input.Position - dragStart
+			MainFrame.Position = UDim2.new(
+				startPos.X.Scale,
+				startPos.X.Offset + delta.X,
+				startPos.Y.Scale,
+				startPos.Y.Offset + delta.Y
+			)
+		end
+	end
+
+	local function onDragEnd(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = false
+		end
+	end
+
+	TitleLabel.InputBegan:Connect(onDragStart)
+	TitleLabel.InputEnded:Connect(onDragEnd)
+	MainFrame.InputBegan:Connect(onDragStart)
+	MainFrame.InputEnded:Connect(onDragEnd)
+	UserInputService.InputChanged:Connect(onDragMove)
+end
+
+-- ==========================================
+-- LÓGICA FLING MOTO/VACÍO + ANCLA PISO
+-- ==========================================
+local function FindPlayer(partialName)
+	if partialName == "" then return nil end
+	local search = string.lower(partialName)
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= LocalPlayer then
+			local uName = string.lower(plr.Name)
+			local dName = string.lower(plr.DisplayName)
+			if string.sub(uName, 1, #search) == search or string.sub(dName, 1, #search) == search then
+				return plr
+			end
+		end
+	end
+	return nil
+end
+
+NameBox:GetPropertyChangedSignal("Text"):Connect(function()
+	local found = FindPlayer(NameBox.Text)
+	TargetPlayer = found
+	if found then
+		DetectedLabel.Text = "Objetivo: " .. found.DisplayName .. " (@" .. found.Name .. ")"
+		DetectedLabel.TextColor3 = Color3.fromRGB(100, 255, 120)
+	else
+		DetectedLabel.Text = "Objetivo: Ninguno"
+		DetectedLabel.TextColor3 = Color3.fromRGB(255, 100, 100)
+	end
+end)
+
+local function SendToVoidAndReset(myChar, myRoot, targetTorso)
+	local voidY = math.min(Workspace.FallenPartsDestroyHeight - 250, -800)
+	local voidPos = Vector3.new(targetTorso.Position.X, voidY, targetTorso.Position.Z)
+
+	for _ = 1, 3 do
+		if myRoot and myRoot.Parent then
+			myRoot.CFrame = CFrame.new(voidPos)
+			myRoot.AssemblyLinearVelocity = Vector3.new(0, -999999, 0)
+			myRoot.Velocity = Vector3.new(0, -999999, 0)
+		end
+		RunService.Heartbeat:Wait()
+	end
+
+	if myChar then
+		local myHum = myChar:FindFirstChildOfClass("Humanoid")
+		if myHum then
+			myHum.Health = 0
+		end
+		myChar:BreakJoints()
+	end
+end
+
+FlingBtn.MouseButton1Click:Connect(function()
+	FlingActive = not FlingActive
+	if FlingActive then
+		if not TargetPlayer then
+			FlingActive = false
+			DetectedLabel.Text = "¡Escribe un nombre válido primero!"
+			return
+		end
+		FlingBtn.Text = "FLING: ON"
+		FlingBtn.BackgroundColor3 = Color3.fromRGB(220, 50, 50)
+
+		local char = LocalPlayer.Character
+		local root = char and char:FindFirstChild("HumanoidRootPart")
+		if root then SavedCFrame = root.CFrame end
+
+		task.spawn(function()
+			local spinAngle = 0
+			local voidTriggered = false
+
+			while FlingActive do
+				RunService.Heartbeat:Wait()
+				local myChar = LocalPlayer.Character
+				local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
+				local targetChar = TargetPlayer and TargetPlayer.Character
+				local targetHum = targetChar and targetChar:FindFirstChildOfClass("Humanoid")
+
+				local targetTorso = targetChar and (
+					targetChar:FindFirstChild("UpperTorso")
+					or targetChar:FindFirstChild("Torso")
+					or targetChar:FindFirstChild("HumanoidRootPart")
+				)
+
+				if myRoot and targetTorso then
+					if targetHum and (targetHum.Sit or targetHum.SeatPart ~= nil) then
+						voidTriggered = true
+						FlingActive = false
+						SendToVoidAndReset(myChar, myRoot, targetTorso)
+						break
+					end
+
+					for _, part in ipairs(myChar:GetDescendants()) do
+						if part:IsA("BasePart") then
+							part.CanCollide = false
+						end
+					end
+
+					spinAngle = spinAngle + math.rad(135)
+					local torsoCenter = targetTorso.Position
+					myRoot.CFrame = CFrame.new(torsoCenter) * CFrame.Angles(spinAngle, spinAngle * 1.5, spinAngle)
+					myRoot.AssemblyLinearVelocity = Vector3.new(99999, 99999, 99999)
+					myRoot.AssemblyAngularVelocity = Vector3.new(99999, 99999, 99999)
+					myRoot.Velocity = Vector3.new(99999, 99999, 99999)
+					myRoot.RotVelocity = Vector3.new(99999, 99999, 99999)
+				else
+					if not TargetPlayer or not TargetPlayer.Parent then
+						FlingActive = false
+						break
+					end
+				end
+			end
+
+			FlingBtn.Text = "FLING: OFF"
+			FlingBtn.BackgroundColor3 = Color3.fromRGB(0, 140, 255)
+
+			if not voidTriggered then
+				local myChar = LocalPlayer.Character
+				local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
+				if myRoot then
+					myRoot.AssemblyLinearVelocity = Vector3.zero
+					myRoot.AssemblyAngularVelocity = Vector3.zero
+					myRoot.Velocity = Vector3.zero
+					myRoot.RotVelocity = Vector3.zero
+					if SavedCFrame then
+						myRoot.CFrame = SavedCFrame
+					end
+				end
+			end
+		end)
+	else
+		FlingBtn.Text = "FLING: OFF"
+		FlingBtn.BackgroundColor3 = Color3.fromRGB(0, 140, 255)
+	end
+end)
+
+local function applyPhysics()
+	local char = LocalPlayer.Character
+	local humanoid = char and char:FindFirstChildOfClass("Humanoid")
+
+	if char and AnchorActive and humanoid then
+		for _, v in ipairs(char:GetDescendants()) do
+			if v:IsA("BasePart") then
+				v.Massless = false
+				v.CustomPhysicalProperties = PhysicalProperties.new(100, 2, 0, 100, 100)
+				v.CanCollide = false
+				v.CanTouch = false
+			end
+		end
+		humanoid.Sit = true
+		humanoid:SetStateEnabled(Enum.HumanoidStateType.Seated, false)
+	elseif humanoid then
+		if char then
+			for _, v in ipairs(char:GetDescendants()) do
+				if v:IsA("BasePart") then
+					v.CanTouch = true
+				end
+			end
+		end
+		humanoid.Sit = false
+		humanoid:SetStateEnabled(Enum.HumanoidStateType.Seated, true)
+	end
+end
+
+UserInputService.JumpRequest:Connect(function()
+	if AnchorActive then
+		IsJumping = true
+		task.delay(0.25, function()
+			IsJumping = false
+		end)
+	end
+end)
+
+local function SetAnchorState(state)
+	AnchorActive = state
+
+	if AnchorActive then
+		AnchorBtn.Text = "ANCLA PISO: ON"
+		AnchorBtn.BackgroundColor3 = Color3.fromRGB(50, 200, 50)
+		applyPhysics()
+
+		NoclipConn = RunService.Stepped:Connect(function()
+			if not AnchorActive then return end
+			local c = LocalPlayer.Character
+			if not c then return end
+
+			for _, part in ipairs(c:GetDescendants()) do
+				if part:IsA("BasePart") then
+					part.CanCollide = false
+					part.CanTouch = false
+				end
+			end
+
+			for _, plr in ipairs(Players:GetPlayers()) do
+				if plr ~= LocalPlayer and plr.Character then
+					for _, part in ipairs(plr.Character:GetDescendants()) do
+						if part:IsA("BasePart") then
+							part.CanCollide = false
+							part.CanTouch = false
+						end
+					end
+				end
+			end
+		end)
+
+		FloorAnchorConn = RunService.Heartbeat:Connect(function()
+			if not AnchorActive or FlingActive then return end
+			local c = LocalPlayer.Character
+			local root = c and c:FindFirstChild("HumanoidRootPart")
+			local hum = c and c:FindFirstChildOfClass("Humanoid")
+
+			if root and hum then
+				local moveDir = hum.MoveDirection
+				local walkSpeed = hum.WalkSpeed
+				local currentVel = root.AssemblyLinearVelocity
+
+				local floorVelY = -25
+				if IsJumping and currentVel.Y > 0 then
+					floorVelY = math.min(currentVel.Y, hum.JumpPower)
+				end
+
+				local savedVel = Vector3.new(
+					moveDir.X * walkSpeed,
+					floorVelY,
+					moveDir.Z * walkSpeed
+				)
+
+				root.AssemblyLinearVelocity = savedVel
+				root.Velocity = savedVel + Vector3.new(0, 0.1, 0)
+				root.RotVelocity = Vector3.new(0, 15000, 0)
+				root.AssemblyAngularVelocity = Vector3.new(0, 15000, 0)
+
+				RunService.RenderStepped:Wait()
+				if root and root.Parent and AnchorActive and not FlingActive then
+					root.AssemblyLinearVelocity = savedVel
+					root.RotVelocity = Vector3.zero
+					root.AssemblyAngularVelocity = Vector3.zero
+				end
+			end
+		end)
+	else
+		AnchorBtn.Text = "ANCLA PISO: OFF"
+		AnchorBtn.BackgroundColor3 = Color3.fromRGB(200, 50, 50)
+
+		if NoclipConn then NoclipConn:Disconnect() NoclipConn = nil end
+		if FloorAnchorConn then FloorAnchorConn:Disconnect() FloorAnchorConn = nil end
+
+		local c = LocalPlayer.Character
+		local root = c and c:FindFirstChild("HumanoidRootPart")
+		if root then
+			root.Velocity = Vector3.zero
+			root.RotVelocity = Vector3.zero
+			root.AssemblyAngularVelocity = Vector3.zero
+		end
+
+		applyPhysics()
+	end
+end
+
+AnchorBtn.MouseButton1Click:Connect(function()
+	SetAnchorState(not AnchorActive)
+end)
+
+-- ==========================================
+-- BOTONES ANTI-REGALOS (SIMPLE + v4)
+-- ==========================================
+local function refreshAntiStatus()
+	local sTxt = simpleActivo and "SIMPLE: ON" or "SIMPLE: OFF"
+	local vTxt = v4Activo and "PROTECCION v4: ON" or "PROTECCION v4: OFF"
+	statusLabel.Text = sTxt .. "  |  " .. vTxt
+	statusLabel.TextColor3 = (simpleActivo or v4Activo) and Color3.fromRGB(100, 255, 130) or Color3.fromRGB(255, 110, 110)
+end
+
+toggleSimpleBtn.MouseButton1Click:Connect(function()
+	simpleActivo = not simpleActivo
+	if simpleActivo then
+		toggleSimpleBtn.Text = "Anti-Regalo Simple: ON"
+		toggleSimpleBtn.BackgroundColor3 = Color3.fromRGB(50, 200, 50)
+	else
+		toggleSimpleBtn.Text = "Anti-Regalo Simple: OFF"
+		toggleSimpleBtn.BackgroundColor3 = Color3.fromRGB(220, 60, 40)
+	end
+	refreshAntiStatus()
+end)
+
+btnOnV4.MouseButton1Click:Connect(function()
+	activarAntiRegaloV4()
+	refreshAntiStatus()
+end)
+
+btnOffV4.MouseButton1Click:Connect(function()
+	desactivarAntiRegaloV4()
+	refreshAntiStatus()
+end)
+
+HideBtn.MouseButton1Click:Connect(function()
+	MainFrame.Visible = false
+end)
+
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+	if not gameProcessed and input.KeyCode == Enum.KeyCode.L then
+		MainFrame.Visible = not MainFrame.Visible
+	end
+end)
+
+LocalPlayer.CharacterAdded:Connect(function()
+	task.wait(1)
+	if AnchorActive then
+		applyPhysics()
+	end
+end)
+
+CloseBtn.MouseButton1Click:Connect(function()
+	FlingActive = false
+	SetAnchorState(false)
+	desactivarAntiRegaloV4()
+	simpleActivo = false
+	ScreenGui:Destroy()
+end)
+
+ScreenGui.Parent = ParentGui
+print("✅ Scrips de Orlin — Panel Unificado cargado.")
